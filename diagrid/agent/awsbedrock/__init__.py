@@ -1,7 +1,7 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Diagrid Agent Bedrock - Serve a durable agent on Amazon Bedrock AgentCore Runtime.
+"""Diagrid Agent AWS Bedrock - Serve a durable agent on Amazon Bedrock AgentCore Runtime.
 
 This extension serves a diagrid workflow agent runner on the AgentCore Runtime
 HTTP contract: ``POST /invocations`` and ``GET /ping`` on port 8080. Each
@@ -14,30 +14,30 @@ into the environment, and the SDK reads its variables when it is first imported.
 
 Example:
     ```python
-    from diagrid.agent.bedrock import BedrockRunner
+    from diagrid.agent.awsbedrock import AgentcoreRunner
 
     from strands import Agent
     from diagrid.agent.strands import DaprWorkflowAgentRunner
 
     agent = Agent(model=my_model, tools=[my_tool])
     runner = DaprWorkflowAgentRunner(agent=agent, name="my-agent")
-    BedrockRunner(runner).serve()
+    AgentcoreRunner(runner).serve()
     ```
 
 Install:
-    pip install diagrid[bedrock,strands]
+    pip install diagrid[awsbedrock,strands]
 """
 
-from diagrid.agent.bedrock.runner import (
+from diagrid.agent.awsbedrock.runner import (
     TRANSCRIPT_INSTRUCTION,
-    BedrockRunner,
+    AgentcoreRunner,
     load_secrets,
 )
-from diagrid.agent.bedrock.version import __version__
+from diagrid.agent.awsbedrock.version import __version__
 
 __all__ = [
     # Main runner class
-    "BedrockRunner",
+    "AgentcoreRunner",
     # The system prompt line for runners whose task carries the conversation
     "TRANSCRIPT_INSTRUCTION",
     # Secrets

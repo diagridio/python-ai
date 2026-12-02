@@ -58,7 +58,7 @@ SESSION_HEADER = "x-amzn-bedrock-agentcore-runtime-session-id"
 UNFINISHED = ("RUNNING", "PENDING")
 
 # Set to any value but false or 0, /ping answers HealthyBusy while the worker runs,
-# which keeps the AgentCore session alive. See BedrockRunner.ping.
+# which keeps the AgentCore session alive. See AgentcoreRunner.ping.
 KEEPALIVE_ENV = "AGENT_WORKER_KEEPALIVE"
 
 # How long /invocations waits for a run: under the 15 minutes AgentCore allows a
@@ -79,7 +79,7 @@ TRANSCRIPT_INSTRUCTION = (
 
 
 class StrandsAdapter:
-    """What BedrockRunner needs to know about diagrid's runner for Strands agents.
+    """What AgentcoreRunner needs to know about diagrid's runner for Strands agents.
 
     A run takes the task as text and stores the agent's answer as {"result": ...}
     in its output. The runner keeps the session's messages itself and gives them
@@ -119,7 +119,7 @@ class TranscriptAdapter:
 
 
 class MessagesAdapter(TranscriptAdapter):
-    """What BedrockRunner needs to know about diagrid's runners that keep the run's
+    """What AgentcoreRunner needs to know about diagrid's runners that keep the run's
     messages in the workflow input: OpenAI Agents, Pydantic AI, Google ADK, Claude
     Agent SDK, LangChain and smolagents.
 
@@ -150,7 +150,7 @@ class MessagesAdapter(TranscriptAdapter):
 
 
 class CrewAIAdapter(TranscriptAdapter):
-    """What BedrockRunner needs to know about diagrid's runner for CrewAI agents.
+    """What AgentcoreRunner needs to know about diagrid's runner for CrewAI agents.
 
     A run takes a crewai Task, built here from the task text, and stores the
     task's description in {"task_config": {"description": ...}} in the workflow
@@ -177,7 +177,7 @@ class CrewAIAdapter(TranscriptAdapter):
 
 
 class LangGraphAdapter(TranscriptAdapter):
-    """What BedrockRunner needs to know about diagrid's runner for LangGraph graphs,
+    """What AgentcoreRunner needs to know about diagrid's runner for LangGraph graphs,
     which Deep Agents' runner extends.
 
     The graph's state must have a "messages" channel, as MessagesState and the
@@ -292,7 +292,7 @@ def reply(session_id, status_code: int = 200, **fields) -> JSONResponse:
     )
 
 
-class BedrockRunner:
+class AgentcoreRunner:
     """Serves a diagrid workflow agent runner on the AgentCore Runtime HTTP contract.
 
     Each session runs one task at a time, as the workflow instance named after the
@@ -309,7 +309,7 @@ class BedrockRunner:
         adapter = adapter_for(runner)
         if adapter is None:
             raise TypeError(
-                f"BedrockRunner has no adapter for {type(runner).__module__}.{type(runner).__name__}"
+                f"AgentcoreRunner has no adapter for {type(runner).__module__}.{type(runner).__name__}"
             )
         self._runner = runner
         self._adapter = adapter

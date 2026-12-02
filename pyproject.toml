@@ -123,10 +123,10 @@ smolagents = [
     "smolagents>=1.26.0",
     "diagrid[agent-core]",
 ]
-# Runtime deps of ``diagrid.agent.bedrock``, which serves the runner of any
+# Runtime deps of ``diagrid.agent.awsbedrock``, which serves the runner of any
 # framework extra on Amazon Bedrock AgentCore Runtime. boto3 reads the secret
 # named by AGENT_SECRET_ARN. Install it beside the agent's framework extra.
-bedrock = [
+awsbedrock = [
     "boto3>=1.43.0",
     "diagrid[agent-core]",
 ]
@@ -156,7 +156,7 @@ holmesgpt = [
     "diagrid[agent-core,identity]",
 ]
 all = [
-    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,bedrock,identity]",
+    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,awsbedrock,identity]",
 ]
 
 [dependency-groups]

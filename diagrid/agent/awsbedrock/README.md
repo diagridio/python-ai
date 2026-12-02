@@ -1,8 +1,8 @@
-# Diagrid Agent Bedrock Extension
+# Diagrid Agent AWS Bedrock Extension
 
 This is the Diagrid Agent extension for serving durable agents on [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agents-tools-runtime.html).
 
-`BedrockRunner` takes the workflow runner of a diagrid agent and serves it on the AgentCore Runtime HTTP contract: `POST /invocations` and `GET /ping` on port 8080. AgentCore hosts the container and its sessions. Dapr Workflows keep each run's state, so a run's progress and result are not lost when an AgentCore session ends.
+`AgentcoreRunner` takes the workflow runner of a diagrid agent and serves it on the AgentCore Runtime HTTP contract: `POST /invocations` and `GET /ping` on port 8080. AgentCore hosts the container and its sessions. Dapr Workflows keep each run's state, so a run's progress and result are not lost when an AgentCore session ends.
 
 ## Community
 
@@ -10,10 +10,10 @@ Have questions, hit a bug, or want to share what you're building? Join the [Diag
 
 ## Installation
 
-Install the `bedrock` extra together with the extra of your agent framework:
+Install the `awsbedrock` extra together with the extra of your agent framework:
 
 ```bash
-pip install "diagrid[bedrock,strands]"
+pip install "diagrid[awsbedrock,strands]"
 ```
 
 ## Prerequisites
@@ -25,7 +25,7 @@ pip install "diagrid[bedrock,strands]"
 
 ```python
 # Imported first: it loads the secrets the Dapr SDK reads when it is imported.
-from diagrid.agent.bedrock import BedrockRunner
+from diagrid.agent.awsbedrock import AgentcoreRunner
 
 from strands import Agent, tool
 from diagrid.agent.strands import DaprWorkflowAgentRunner
@@ -38,14 +38,14 @@ def search(query: str) -> str:
 agent = Agent(model=my_model, tools=[search])
 runner = DaprWorkflowAgentRunner(agent=agent, name="search-agent")
 
-BedrockRunner(runner).serve()
+AgentcoreRunner(runner).serve()
 ```
 
 `serve()` listens on port 8080, the only port AgentCore Runtime calls. Pass `serve(port=...)` only to run the agent outside AgentCore, for example in a local test. To add routes of your own, such as a health page or a UI, call `app()` instead and serve the FastAPI app it returns.
 
 ## Supported Runners
 
-`BedrockRunner` has an adapter for the runners of these extensions: Strands, OpenAI Agents, Pydantic AI, Google ADK, Claude Agent SDK, LangChain, smolagents, CrewAI, LangGraph and Deep Agents. A LangGraph graph must keep its conversation in a `messages` state key.
+`AgentcoreRunner` has an adapter for the runners of these extensions: Strands, OpenAI Agents, Pydantic AI, Google ADK, Claude Agent SDK, LangChain, smolagents, CrewAI, LangGraph and Deep Agents. A LangGraph graph must keep its conversation in a `messages` state key.
 
 HolmesGPT's runner is not supported. Its runs can wait for a tool approval, and the AgentCore HTTP contract has no request to send one.
 
@@ -54,7 +54,7 @@ HolmesGPT's runner is not supported. Its runs can wait for a tool approval, and 
 - **One run per session.** AgentCore sends its session ID in the `x-amzn-bedrock-agentcore-runtime-session-id` header. Each task runs as the workflow instance named after that ID. A request that arrives while the session's run is unfinished does not start a new run: it waits for that run and answers with its result. So a request after a container restart resumes the interrupted run.
 - **`/invocations` waits for the run to finish.** AgentCore allows a synchronous request 15 minutes. `/invocations` waits at most 14 minutes (`WAIT_SECONDS`). A run that takes longer keeps running, and the request answers `202` with `{"status": "RUNNING"}`. Send `{}` in the same session to collect the result.
 - **A request with no task starts no run.** A payload of `{}`, or an empty one, answers with the result of the session's run. When the session has no run, it starts the worker and answers `{"status": "running"}`.
-- **Conversation across invocations.** The Strands runner keeps the session's messages in the state store itself. The other runners start every run with only its task, so `BedrockRunner` passes the conversation in the task text instead, as lines starting with `User:` and `Assistant:`, at most its newest 20,000 characters (`MAX_HISTORY_CHARS`). Add `TRANSCRIPT_INSTRUCTION` to those agents' system prompt, so the model answers only the last request.
+- **Conversation across invocations.** The Strands runner keeps the session's messages in the state store itself. The other runners start every run with only its task, so `AgentcoreRunner` passes the conversation in the task text instead, as lines starting with `User:` and `Assistant:`, at most its newest 20,000 characters (`MAX_HISTORY_CHARS`). Add `TRANSCRIPT_INSTRUCTION` to those agents' system prompt, so the model answers only the last request.
 - **The worker starts on the first request.** The first `/invocations` request connects the runner to Dapr. With `AGENT_WORKER=false`, the container only starts workflows, and workers in other processes execute them.
 
 ## Configuration

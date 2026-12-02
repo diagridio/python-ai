@@ -39,17 +39,17 @@ Helm chart, commits and tags straight on `main`, then publishes three wheels.
 Eleven framework extras — `langgraph`, `crewai`, `adk`, `strands`,
 `openai_agents`, `claude_agents`, `pydantic_ai`, `deepagents`, `langchain`,
 `smolagents`, `holmesgpt` — plus `agent-core` (shared runtime), `identity`
-(`diagrid.identity`'s pyjwt / httpx2 / starlette), `bedrock`
-(`diagrid.agent.bedrock`'s boto3) and `all`. Note that PyPI
+(`diagrid.identity`'s pyjwt / httpx2 / starlette), `awsbedrock`
+(`diagrid.agent.awsbedrock`'s boto3) and `all`. Note that PyPI
 normalises the underscores, so `diagrid[openai-agents]` and
 `diagrid[openai_agents]` are the same extra.
 
-- **`identity` and `bedrock` are the two non-framework extras.**
+- **`identity` and `awsbedrock` are the two non-framework extras.**
   `diagrid.identity` itself imports on a bare install; `asgi`, `verifier` and
   `http` each need it. Its `starlette` floor is deliberately the 1.x line the
   rest of the graph already resolves — raising it forces a repo-wide starlette
-  upgrade. `bedrock` serves another extra's runner on AgentCore, so it is
-  installed beside one: `diagrid[bedrock,strands]`.
+  upgrade. `awsbedrock` serves another extra's runner on AgentCore, so it is
+  installed beside one: `diagrid[awsbedrock,strands]`.
 - **`all` deliberately omits `holmesgpt`.** HolmesGPT's pins on
   fastapi/uvicorn/cachetools/mcp/httpx cannot coexist with the other frameworks,
   so `[tool.uv].conflicts` declares it incompatible with every other extra

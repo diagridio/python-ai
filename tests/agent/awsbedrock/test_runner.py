@@ -1,7 +1,7 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Unit tests for BedrockRunner and its adapters.
+"""Unit tests for AgentcoreRunner and its adapters.
 
 Each adapter test calls the real run_async of a diagrid runner, created without
 __init__ and given a fake workflow client, so run_async builds and schedules
@@ -20,10 +20,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-# Importing diagrid.agent.bedrock reads AWS Secrets Manager when this is set.
+# Importing diagrid.agent.awsbedrock reads AWS Secrets Manager when this is set.
 os.environ.pop("AGENT_SECRET_ARN", None)
 
-from diagrid.agent.bedrock import runner as bedrock_runner  # noqa: E402
+from diagrid.agent.awsbedrock import runner as awsbedrock_runner  # noqa: E402
 import grpc  # noqa: E402
 
 TASK = "User: hi\nAssistant: hello\nUser: plan a trip to Rome"
@@ -84,7 +84,7 @@ fake_crewai.Task = lambda description, expected_output: SimpleNamespace(
 
 class AdapterTest(unittest.TestCase):
     def assert_round_trip(self, runner, output: dict, adapter_type: type) -> None:
-        adapter = bedrock_runner.adapter_for(runner)
+        adapter = awsbedrock_runner.adapter_for(runner)
         self.assertIsInstance(adapter, adapter_type)
 
         async def schedule():
@@ -101,14 +101,14 @@ class AdapterTest(unittest.TestCase):
             serialized_input=json.dumps(client.input),
             serialized_output=json.dumps(output),
         )
-        if isinstance(adapter, bedrock_runner.TranscriptAdapter):
+        if isinstance(adapter, awsbedrock_runner.TranscriptAdapter):
             self.assertEqual(adapter.task(state), TASK)
         self.assertEqual(adapter.answer(state), ANSWER)
 
     def test_strands(self):
         runner = make_runner("strands", _workflow_func=None)
         self.assert_round_trip(
-            runner, {"result": ANSWER}, bedrock_runner.StrandsAdapter
+            runner, {"result": ANSWER}, awsbedrock_runner.StrandsAdapter
         )
 
     def test_message_runners(self):
@@ -116,7 +116,7 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(module):
                 runner = make_runner(module)
                 self.assert_round_trip(
-                    runner, agent_output(module), bedrock_runner.MessagesAdapter
+                    runner, agent_output(module), awsbedrock_runner.MessagesAdapter
                 )
 
     def test_langchain(self):
@@ -125,18 +125,18 @@ class AdapterTest(unittest.TestCase):
             with self.subTest(system_prompt=system_prompt):
                 runner = make_runner("langchain", _system_prompt=system_prompt)
                 self.assert_round_trip(
-                    runner, agent_output("langchain"), bedrock_runner.MessagesAdapter
+                    runner, agent_output("langchain"), awsbedrock_runner.MessagesAdapter
                 )
 
     def test_smolagents(self):
         runner = make_runner("smolagents", _system_prompt="Be brief.")
         output = agent_output("smolagents", answer_key="final_answer")
-        self.assert_round_trip(runner, output, bedrock_runner.MessagesAdapter)
+        self.assert_round_trip(runner, output, awsbedrock_runner.MessagesAdapter)
 
     def test_crewai(self):
         runner = make_runner("crewai", _agent=SimpleNamespace(role="analyst", tools=[]))
         self.assert_round_trip(
-            runner, agent_output("crewai"), bedrock_runner.CrewAIAdapter
+            runner, agent_output("crewai"), awsbedrock_runner.CrewAIAdapter
         )
 
     def test_langgraph_and_deepagents(self):
@@ -155,26 +155,26 @@ class AdapterTest(unittest.TestCase):
                     self.assert_round_trip(
                         runner,
                         langgraph_output(content),
-                        bedrock_runner.LangGraphAdapter,
+                        awsbedrock_runner.LangGraphAdapter,
                     )
 
     def test_unknown_runner_is_refused(self):
         with self.assertRaises(TypeError):
-            bedrock_runner.BedrockRunner(object())
+            awsbedrock_runner.AgentcoreRunner(object())
 
 
 class BuildTaskTest(unittest.TestCase):
     def test_strands_sends_only_the_request(self):
         # The Strands runner keeps the session's messages itself.
         previous = SimpleNamespace(runtime_status=SimpleNamespace(name="COMPLETED"))
-        adapter = bedrock_runner.StrandsAdapter()
+        adapter = awsbedrock_runner.StrandsAdapter()
         self.assertEqual(adapter.build_task(previous, "and hotels?"), "and hotels?")
         self.assertEqual(
             adapter.build_task(None, "plan a trip to Rome"), "plan a trip to Rome"
         )
 
     def test_transcript_adapters_add_the_history(self):
-        adapter = bedrock_runner.MessagesAdapter()
+        adapter = awsbedrock_runner.MessagesAdapter()
         previous = SimpleNamespace(
             runtime_status=SimpleNamespace(name="COMPLETED"),
             serialized_input=json.dumps(
@@ -217,28 +217,28 @@ class ErrorTest(unittest.TestCase):
         limit = "Max iterations (5) reached"
         # (adapter, output) -> the error the adapter reports, or None.
         cases = [
-            ("strands", bedrock_runner.StrandsAdapter(), {"result": ANSWER}, None),
+            ("strands", awsbedrock_runner.StrandsAdapter(), {"result": ANSWER}, None),
             (
                 "strands failed",
-                bedrock_runner.StrandsAdapter(),
+                awsbedrock_runner.StrandsAdapter(),
                 {"result": "Error: boom"},
                 "Error: boom",
             ),
             (
                 "strands no answer",
-                bedrock_runner.StrandsAdapter(),
+                awsbedrock_runner.StrandsAdapter(),
                 {"result": None},
                 None,
             ),
             (
                 "langgraph",
-                bedrock_runner.LangGraphAdapter(),
+                awsbedrock_runner.LangGraphAdapter(),
                 GraphWorkflowOutput(output={"messages": []}).to_dict(),
                 None,
             ),
             (
                 "langgraph failed",
-                bedrock_runner.LangGraphAdapter(),
+                awsbedrock_runner.LangGraphAdapter(),
                 GraphWorkflowOutput(
                     status="error", error="Node 'agent' failed: boom"
                 ).to_dict(),
@@ -246,7 +246,7 @@ class ErrorTest(unittest.TestCase):
             ),
             (
                 "langgraph limit",
-                bedrock_runner.LangGraphAdapter(),
+                awsbedrock_runner.LangGraphAdapter(),
                 GraphWorkflowOutput(
                     status="max_steps_reached", error="Max steps (100) reached"
                 ).to_dict(),
@@ -262,7 +262,7 @@ class ErrorTest(unittest.TestCase):
             "smolagents",
             "crewai",
         ):
-            adapter = bedrock_runner.ADAPTERS[
+            adapter = awsbedrock_runner.ADAPTERS[
                 f"diagrid.agent.{module}.runner.DaprWorkflowAgentRunner"
             ]
             key = "final_answer" if module == "smolagents" else "final_response"
@@ -293,7 +293,7 @@ class ErrorTest(unittest.TestCase):
                 self.assertEqual(adapter.error(completed(output)), want)
 
     def test_failed_answer_is_left_out_of_the_history(self):
-        adapter = bedrock_runner.MessagesAdapter()
+        adapter = awsbedrock_runner.MessagesAdapter()
         task_input = {
             "messages": [{"role": "user", "content": "User: plan a trip to Rome"}]
         }
@@ -301,7 +301,7 @@ class ErrorTest(unittest.TestCase):
             {"final_response": None, "status": "error", "error": "boom"}, task_input
         )
         self.assertEqual(
-            bedrock_runner.with_history(adapter, previous, "try again"),
+            awsbedrock_runner.with_history(adapter, previous, "try again"),
             "User: plan a trip to Rome\nUser: try again",
         )
 
@@ -316,7 +316,7 @@ class WithHistoryTest(unittest.TestCase):
         return state
 
     def test_with_history(self):
-        adapter = bedrock_runner.MessagesAdapter()
+        adapter = awsbedrock_runner.MessagesAdapter()
         cases = [
             ("no previous run", None, "User: and hotels?"),
             (
@@ -333,23 +333,24 @@ class WithHistoryTest(unittest.TestCase):
         for name, previous, want in cases:
             with self.subTest(name):
                 self.assertEqual(
-                    bedrock_runner.with_history(adapter, previous, "and hotels?"), want
+                    awsbedrock_runner.with_history(adapter, previous, "and hotels?"),
+                    want,
                 )
 
     def test_long_history_keeps_the_newest_whole_lines(self):
-        adapter = bedrock_runner.MessagesAdapter()
+        adapter = awsbedrock_runner.MessagesAdapter()
         lines = [f"User: request {i:05d}" for i in range(2000)]
-        task = bedrock_runner.with_history(
+        task = awsbedrock_runner.with_history(
             adapter, self.previous("\n".join(lines), ANSWER), "and hotels?"
         )
-        self.assertLessEqual(len(task), bedrock_runner.MAX_HISTORY_CHARS)
+        self.assertLessEqual(len(task), awsbedrock_runner.MAX_HISTORY_CHARS)
         self.assertTrue(task.endswith(f"Assistant: {ANSWER}\nUser: and hotels?"))
         self.assertIn(task.split("\n")[0], lines)
 
     def test_long_request_is_kept_whole(self):
-        adapter = bedrock_runner.MessagesAdapter()
-        request = "x" * bedrock_runner.MAX_HISTORY_CHARS
-        task = bedrock_runner.with_history(
+        adapter = awsbedrock_runner.MessagesAdapter()
+        request = "x" * awsbedrock_runner.MAX_HISTORY_CHARS
+        task = awsbedrock_runner.with_history(
             adapter, self.previous("User: trip", ANSWER), request
         )
         self.assertEqual(task, f"User: {request}")
@@ -371,7 +372,7 @@ class LoadSecretsTest(unittest.TestCase):
             with mock.patch.dict(
                 os.environ, {"AGENT_SECRET_ARN": secret_id, **(env or {})}
             ):
-                bedrock_runner.load_secrets()
+                awsbedrock_runner.load_secrets()
                 return calls["region"], dict(os.environ)
 
     def test_region_comes_from_the_arn(self):
@@ -417,7 +418,7 @@ class HasTaskTest(unittest.TestCase):
         }
         for payload, want in cases.items():
             with self.subTest(payload=payload):
-                self.assertEqual(bedrock_runner.has_task(payload), want)
+                self.assertEqual(awsbedrock_runner.has_task(payload), want)
 
 
 class FakeServeClient:
@@ -495,7 +496,7 @@ def make_served_runner(
     return runner
 
 
-SESSION_HEADERS = {bedrock_runner.SESSION_HEADER: SESSION_ID}
+SESSION_HEADERS = {awsbedrock_runner.SESSION_HEADER: SESSION_ID}
 
 
 def serve(runner, requests, keepalive=None):
@@ -505,10 +506,10 @@ def serve(runner, requests, keepalive=None):
     import httpx
 
     with mock.patch.dict(os.environ):
-        os.environ.pop(bedrock_runner.KEEPALIVE_ENV, None)
+        os.environ.pop(awsbedrock_runner.KEEPALIVE_ENV, None)
         if keepalive is not None:
-            os.environ[bedrock_runner.KEEPALIVE_ENV] = keepalive
-        app = bedrock_runner.BedrockRunner(runner).app()
+            os.environ[awsbedrock_runner.KEEPALIVE_ENV] = keepalive
+        app = awsbedrock_runner.AgentcoreRunner(runner).app()
 
     async def send():
         async with app.router.lifespan_context(app):

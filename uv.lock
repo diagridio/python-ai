@@ -1448,7 +1448,7 @@ all = [
     { name = "strands-agents" },
     { name = "uvicorn" },
 ]
-bedrock = [
+awsbedrock = [
     { name = "boto3" },
     { name = "dapr", extra = ["langgraph", "strands"] },
     { name = "dapr-agents" },
@@ -1580,7 +1580,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'claude-agents'", specifier = ">=0.40.0" },
-    { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.43.0" },
+    { name = "boto3", marker = "extra == 'awsbedrock'", specifier = ">=1.43.0" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agents'", specifier = ">=0.2.121" },
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.15.39,<1.16" },
     { name = "dapr", extras = ["langgraph", "strands"], marker = "extra == 'agent-core'", specifier = ">=1.19.0" },
@@ -1588,7 +1588,7 @@ requires-dist = [
     { name = "dapr-agents", marker = "extra == 'agent-core'", specifier = ">=1.1.1" },
     { name = "deepagents", marker = "extra == 'deepagents'", specifier = ">=0.5.6" },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'adk'", editable = "." },
-    { name = "diagrid", extras = ["agent-core"], marker = "extra == 'bedrock'", editable = "." },
+    { name = "diagrid", extras = ["agent-core"], marker = "extra == 'awsbedrock'", editable = "." },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'claude-agents'", editable = "." },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'crewai'", editable = "." },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'langchain'", editable = "." },
@@ -1599,7 +1599,7 @@ requires-dist = [
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'strands'", editable = "." },
     { name = "diagrid", extras = ["agent-core", "identity"], marker = "extra == 'holmesgpt'", editable = "." },
     { name = "diagrid", extras = ["langgraph"], marker = "extra == 'deepagents'", editable = "." },
-    { name = "diagrid", extras = ["langgraph", "crewai", "adk", "strands", "openai-agents", "pydantic-ai", "deepagents", "claude-agents", "langchain", "smolagents", "bedrock", "identity"], marker = "extra == 'all'", editable = "." },
+    { name = "diagrid", extras = ["langgraph", "crewai", "adk", "strands", "openai-agents", "pydantic-ai", "deepagents", "claude-agents", "langchain", "smolagents", "awsbedrock", "identity"], marker = "extra == 'all'", editable = "." },
     { name = "diagrid-cli", editable = "diagrid/cli" },
     { name = "fastapi", marker = "extra == 'agent-core'", specifier = ">=0.129.0" },
     { name = "google-adk", marker = "extra == 'adk'", specifier = ">=1.32.0,<3" },
@@ -1623,7 +1623,7 @@ requires-dist = [
     { name = "strands-agents", marker = "extra == 'strands'", specifier = ">=1.38.0" },
     { name = "uvicorn", marker = "extra == 'agent-core'", specifier = ">=0.41.0" },
 ]
-provides-extras = ["agent-core", "langgraph", "crewai", "adk", "strands", "openai-agents", "claude-agents", "pydantic-ai", "deepagents", "langchain", "smolagents", "bedrock", "identity", "holmesgpt", "all"]
+provides-extras = ["agent-core", "langgraph", "crewai", "adk", "strands", "openai-agents", "claude-agents", "pydantic-ai", "deepagents", "langchain", "smolagents", "awsbedrock", "identity", "holmesgpt", "all"]
 
 [package.metadata.requires-dev]
 dev = [
