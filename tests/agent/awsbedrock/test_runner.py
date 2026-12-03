@@ -424,7 +424,8 @@ class HasTaskTest(unittest.TestCase):
 class FakeServeClient:
     """A workflow client whose session's run has the status previous, or no run
     for None, and whose runs end with final_status and the Strands output given,
-    {"result": ANSWER} by default."""
+    {"result": ANSWER} by default. A final_status of None means the run was
+    removed before it ended."""
 
     def __init__(
         self, output=None, previous=None, final_status="COMPLETED", times_out=False
@@ -447,6 +448,8 @@ class FakeServeClient:
         self.timeouts.append(timeout_in_seconds)
         if self.times_out:
             raise TimeoutError("Timed-out waiting for the orchestration to complete")
+        if self.final_status is None:
+            return None
         return SimpleNamespace(
             runtime_status=SimpleNamespace(name=self.final_status),
             serialized_output=json.dumps(self.output),
@@ -645,6 +648,12 @@ class FailedRunTest(unittest.TestCase):
         (response,) = serve(runner, [invoke("plan a trip to Rome")])
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.json()["message"], "the run ended as FAILED")
+
+    def test_run_removed_during_the_wait_answers_500(self):
+        runner = make_served_runner(client=FakeServeClient(final_status=None))
+        (response,) = serve(runner, [invoke("plan a trip to Rome")])
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["message"], "the run no longer exists")
 
     def test_failed_model_call_answers_500(self):
         runner = make_served_runner(

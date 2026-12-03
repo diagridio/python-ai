@@ -419,6 +419,9 @@ class AgentcoreRunner:
         except TimeoutError:
             message = "the run is still running: send {} in this session to collect its result"
             return reply(session_id, 202, status="RUNNING", message=message)
+        if state is None:
+            # The instance was removed while the wait was in progress.
+            return reply(session_id, 500, message="the run no longer exists")
 
         status = state.runtime_status.name
         if status != "COMPLETED":
