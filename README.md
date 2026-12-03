@@ -54,6 +54,9 @@ pip install "diagrid[langchain]"
 # For Smolagents
 pip install "diagrid[smolagents]"
 
+# To serve any of the above on Amazon Bedrock AgentCore Runtime
+pip install "diagrid[awsbedrock,strands]"
+
 # For HolmesGPT (install in a dedicated environment — see note below)
 pip install "diagrid[holmesgpt]"
 ```

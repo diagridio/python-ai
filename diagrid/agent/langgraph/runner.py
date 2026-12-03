@@ -356,7 +356,8 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         if not self._started:
             return
 
-        self._workflow_runtime.shutdown()
+        if self._worker:
+            self._workflow_runtime.shutdown()
         self._started = False
         logger.info("Dapr Workflow runtime stopped")
 

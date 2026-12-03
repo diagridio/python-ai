@@ -339,6 +339,54 @@ class TestBaseWorkflowRunnerUsageReporting(TestCase):
         )
 
 
+@mock.patch("diagrid.agent.core.workflow.runner.DaprWorkflowClient")
+@mock.patch("diagrid.agent.core.workflow.runner.WorkflowRuntime")
+class TestAgentWorkerEnv(TestCase):
+    """``AGENT_WORKER`` decides whether the process starts the workflow runtime."""
+
+    def test_is_worker_by_value(self, mock_runtime_cls, mock_client_cls):
+        cases = {
+            "false": False,
+            "0": False,
+            " False ": False,
+            "FALSE": False,
+            "true": True,
+            "1": True,
+            "": True,
+            "no": True,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                with mock.patch.dict("os.environ", {"AGENT_WORKER": value}):
+                    self.assertIs(ConcreteRunner().is_worker, expected)
+
+    def test_is_worker_when_unset(self, mock_runtime_cls, mock_client_cls):
+        with mock.patch.dict("os.environ", clear=True):
+            self.assertTrue(ConcreteRunner().is_worker)
+
+    def test_not_worker_starts_only_the_client(self, mock_runtime_cls, mock_client_cls):
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": "false"}):
+            runner = ConcreteRunner()
+        runner.start()
+
+        mock_runtime_cls.return_value.start.assert_not_called()
+        mock_client_cls.assert_called_once_with(host=None, port=None)
+        self.assertTrue(runner.is_running)
+
+    def test_not_worker_shutdown_skips_the_runtime(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_store = mock.MagicMock()
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": "0"}):
+            runner = ConcreteRunner(state_store=mock_store)
+        runner.start()
+        runner.shutdown()
+
+        mock_runtime_cls.return_value.shutdown.assert_not_called()
+        mock_store.close.assert_called_once()
+        self.assertFalse(runner.is_running)
+
+
 class TestFrameworkVersion(TestCase):
     """The ``framework_version`` dimension comes from the installed distribution."""
 
