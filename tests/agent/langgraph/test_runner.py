@@ -526,5 +526,35 @@ class TestServeRoutes(_RunnerTestCase):
                 self.assertEqual(resp.json()["status"], "COMPLETED")
 
 
+@mock.patch("diagrid.agent.core.workflow.runner.DaprWorkflowClient")
+@mock.patch("diagrid.agent.core.workflow.runner.WorkflowRuntime")
+class TestShutdownAgentWorker(_RunnerTestCase):
+    """``shutdown`` stops the workflow runtime only in a worker."""
+
+    def _runner(self, worker: str) -> DaprWorkflowGraphRunner:
+        graph = StateGraph(_Value)
+        graph.add_node("node", lambda state: state)
+        graph.add_edge(START, "node")
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": worker}):
+            return DaprWorkflowGraphRunner(graph=graph.compile(), name="shutdown")
+
+    def test_worker_stops_the_runtime(self, mock_runtime_cls, mock_client_cls):
+        runner = self._runner("true")
+        runner.start()
+        runner.shutdown()
+
+        mock_runtime_cls.return_value.shutdown.assert_called_once()
+        self.assertFalse(runner.is_running)
+
+    def test_not_worker_skips_the_runtime(self, mock_runtime_cls, mock_client_cls):
+        runner = self._runner("false")
+        runner.start()
+        runner.shutdown()
+
+        mock_runtime_cls.return_value.start.assert_not_called()
+        mock_runtime_cls.return_value.shutdown.assert_not_called()
+        self.assertFalse(runner.is_running)
+
+
 if __name__ == "__main__":
     unittest.main()

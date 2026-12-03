@@ -63,6 +63,11 @@ class DurableAgent:
     Like a plain Strands ``Agent``, a ``DurableAgent`` is one conversation:
     each call starts from ``agent.messages`` and, when it finishes, writes the
     full message list back to ``agent.messages``.
+
+    A ``DurableAgent`` always executes its own workflows: on the first call it
+    starts the workflow runtime in this process. It does not read
+    ``AGENT_WORKER``. To split an agent into a front end and separate workers,
+    use ``DaprWorkflowAgentRunner``.
     """
 
     def __init__(
