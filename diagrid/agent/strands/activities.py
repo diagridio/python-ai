@@ -13,6 +13,8 @@ from typing import Any, TypeVar
 
 from strands.types.tools import AgentTool, ToolUse
 
+from .tool_result import tool_result_from_event
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -64,10 +66,13 @@ class DaprToolActivity:
         async for event in self.tool.stream(tool_use, {}):
             # Collect results from the tool stream
             if isinstance(event, dict):
-                if "toolResult" in event:
+                if isinstance(event.get("tool_result"), dict) or isinstance(
+                    event.get("toolResult"), dict
+                ):
+                    tool_result = tool_result_from_event(event, None)
                     return {
-                        "status": event["toolResult"].get("status", "success"),
-                        "content": event["toolResult"].get("content", []),
+                        "status": tool_result.get("status", "success"),
+                        "content": tool_result.get("content", []),
                     }
                 elif "text" in event:
                     result_content.append({"text": event["text"]})

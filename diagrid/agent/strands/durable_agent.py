@@ -20,6 +20,7 @@ from strands import Agent
 from strands.types.tools import ToolUse
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
+from diagrid.agent.strands.tool_result import tool_result_from_event
 
 logger = logging.getLogger(__name__)
 
@@ -242,17 +243,7 @@ class DurableAgent:
 
                 result = asyncio.run(_execute())
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
+                tool_result = tool_result_from_event(result, tool_use_id)
 
                 print(
                     f"[ACTIVITY:tool:{tool_name}] Completed: {tool_result.get('status')}",
