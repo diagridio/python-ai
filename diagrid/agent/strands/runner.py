@@ -12,6 +12,7 @@ from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
 
 from .history import HistoryStore, resolve_window_size, trim_history
+from .tool_result import tool_result_from_event
 from .workflow import WorkflowOutput
 
 if TYPE_CHECKING:
@@ -254,19 +255,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
 
                 result = asyncio.run(_execute())
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
-
-                return tool_result
+                return tool_result_from_event(result, tool_use_id)
 
             except Exception as e:
                 logger.error("execute_tool_activity failed for %s: %s", tool_name, e)
