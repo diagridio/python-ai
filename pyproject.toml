@@ -125,9 +125,12 @@ smolagents = [
 ]
 # Runtime deps of ``diagrid.agent.awsbedrock``, which serves the runner of any
 # framework extra on Amazon Bedrock AgentCore Runtime. boto3 reads the secret
-# named by AGENT_SECRET_ARN. Install it beside the agent's framework extra.
+# named by AGENT_SECRET_ARN. botocore[crt] is required by the credential
+# provider for profiles created with ``aws login``. Install it beside the
+# agent's framework extra.
 awsbedrock = [
     "boto3>=1.43.0",
+    "botocore[crt]",
     "diagrid[agent-core]",
 ]
 # Runtime deps of ``diagrid.identity``, kept out of the base dependency list
