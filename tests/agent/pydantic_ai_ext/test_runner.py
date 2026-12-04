@@ -1,0 +1,176 @@
+# Copyright (c) 2026-Present Diagrid Inc.
+# SPDX-License-Identifier: BUSL-1.1
+
+"""DaprWorkflowAgentRunner: Diagrid Catalyst's runner lifecycle on top of DaprWorkflowDurability."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from typing import Any
+from unittest import mock
+
+import pytest
+from dapr.ext.workflow import WorkflowStatus
+from pydantic_ai import Agent
+from pydantic_ai.exceptions import UserError
+from pydantic_ai.models.test import TestModel
+
+from diagrid.agent.core.discovery import DiscoveredComponents
+from diagrid.agent.core.types.type import SupportedFrameworks
+from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner, DaprWorkflowDurability
+
+from .workflow_harness import InMemoryWorkflows
+
+
+@pytest.fixture(autouse=True)
+def _no_sidecar_discovery() -> Iterator[None]:
+    with mock.patch(
+        "diagrid.agent.core.workflow.runner.discover_components",
+        return_value=DiscoveredComponents(),
+    ):
+        yield
+
+
+def durable_agent(name: str = "weather-agent") -> Agent[None, str]:
+    return Agent(TestModel(), name=name, capabilities=[DaprWorkflowDurability()])
+
+
+def state(status: WorkflowStatus, output: Any = None, failure: Any = None) -> mock.Mock:
+    return mock.Mock(
+        runtime_status=status,
+        serialized_output=json.dumps(output) if output is not None else None,
+        serialized_custom_status=None,
+        failure_details=failure,
+    )
+
+
+def started_runner(*states: mock.Mock) -> DaprWorkflowAgentRunner:
+    runner = DaprWorkflowAgentRunner(durable_agent())
+    runner._started = True
+    runner._workflow_client = mock.Mock()
+    runner._workflow_client.get_workflow_state.side_effect = list(states)
+    return runner
+
+
+async def collect(runner: DaprWorkflowAgentRunner, task: str) -> list[dict[str, Any]]:
+    return [
+        event
+        async for event in runner.run_async(
+            task, "session-1", workflow_id="wf-1", poll_interval=0
+        )
+    ]
+
+
+def test_needs_the_durability_capability() -> None:
+    with pytest.raises(UserError, match="`DaprWorkflowDurability` capability"):
+        DaprWorkflowAgentRunner(Agent(TestModel(), name="plain"))
+
+
+def test_registers_the_agent_in_the_catalyst_agent_registry() -> None:
+    agent = durable_agent()
+    with mock.patch(
+        "diagrid.agent.core.metadata.mixins.AgentRegistryAdapter"
+    ) as adapter:
+        DaprWorkflowAgentRunner(agent, registry_config="registry-config")
+    adapter.assert_called_once_with(
+        registry="registry-config",
+        framework=SupportedFrameworks.PYDANTIC_AI,
+        agent=agent,
+        state_store_name=None,
+        name="weather-agent",
+    )
+
+
+@pytest.mark.parametrize(
+    "workflow_input",
+    [
+        {"messages": [{"role": "user", "content": "Hi"}], "session_id": "s"},
+        {"task": "Hi"},
+    ],
+)
+def test_workflow_runs_the_agent_on_its_task(workflow_input: dict[str, Any]) -> None:
+    runner = DaprWorkflowAgentRunner(durable_agent())
+    assert runner.workflow_name == "dapr.pydanticai.WeatherAgent.workflow"
+
+    workflows = InMemoryWorkflows(runner._workflow_runtime)
+    instance_id = workflows.schedule(runner.workflow_name, input=workflow_input)
+    assert workflows.output(instance_id) == {
+        "final_response": "success (no tool calls)",
+        "status": "completed",
+    }
+    assert workflows.activity_calls == ["weather-agent__model.request"]
+    workflows.close()
+
+
+def test_run_async_schedules_the_workflow_and_reports_its_output() -> None:
+    runner = started_runner(
+        state(WorkflowStatus.RUNNING),
+        state(
+            WorkflowStatus.COMPLETED,
+            {"final_response": "Sunny", "status": "completed"},
+        ),
+    )
+
+    events = asyncio.run(collect(runner, "Weather in Tokyo?"))
+
+    runner._workflow_client.schedule_new_workflow.assert_called_once_with(
+        workflow="dapr.pydanticai.WeatherAgent.workflow",
+        input={
+            "messages": [{"role": "user", "content": "Weather in Tokyo?"}],
+            "session_id": "session-1",
+        },
+        instance_id="wf-1",
+    )
+    assert [event["type"] for event in events] == [
+        "workflow_started",
+        "workflow_status_changed",
+        "workflow_status_changed",
+        "workflow_completed",
+    ]
+    assert events[-1]["final_response"] == "Sunny"
+
+
+def test_run_async_needs_a_started_runner() -> None:
+    runner = DaprWorkflowAgentRunner(durable_agent())
+    with pytest.raises(RuntimeError, match="Runner not started"):
+        asyncio.run(collect(runner, "Hi"))
+
+
+def test_run_sync_returns_the_final_response() -> None:
+    runner = started_runner(
+        state(
+            WorkflowStatus.COMPLETED,
+            {"final_response": {"city": "Tokyo"}, "status": "completed"},
+        )
+    )
+    with mock.patch("diagrid.agent.core.workflow.runner.asyncio.sleep"):
+        assert runner.run_sync("Weather?", "session-1") == {"city": "Tokyo"}
+
+
+def test_run_sync_raises_when_the_workflow_fails() -> None:
+    failure = mock.Mock(
+        message="model unavailable", error_type="TaskFailedError", stack_trace=None
+    )
+    runner = started_runner(state(WorkflowStatus.FAILED, failure=failure))
+    with mock.patch("diagrid.agent.core.workflow.runner.asyncio.sleep"):
+        with pytest.raises(RuntimeError, match="model unavailable"):
+            runner.run_sync("Weather?", "session-1")
+
+
+def test_serve_run_runs_the_request_task() -> None:
+    runner = started_runner(
+        state(WorkflowStatus.COMPLETED, {"final_response": "ok", "status": "completed"})
+    )
+
+    async def serve() -> list[dict[str, Any]]:
+        with mock.patch("diagrid.agent.core.workflow.runner.asyncio.sleep"):
+            return [
+                event async for event in runner._serve_run({"task": "Do it"}, "s-1")
+            ]
+
+    events = asyncio.run(serve())
+    assert events[-1]["final_response"] == "ok"
+    sent = runner._workflow_client.schedule_new_workflow.call_args.kwargs["input"]
+    assert sent["messages"] == [{"role": "user", "content": "Do it"}]

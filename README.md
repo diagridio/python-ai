@@ -39,8 +39,9 @@ pip install "diagrid[adk]"
 # For Strands
 pip install "diagrid[strands]"
 
-# For Pydantic AI
-pip install "diagrid[pydantic_ai]"
+# For Pydantic AI, plus the Pydantic AI extra of your model provider, such as
+# [openai], [anthropic] or [google] (or the full `pydantic-ai`, which has them all)
+pip install "diagrid[pydantic_ai]" "pydantic-ai-slim[openai]"
 
 # For OpenAI Agents
 pip install "diagrid[openai_agents]"
@@ -65,6 +66,8 @@ pip install "diagrid[holmesgpt]"
 ```
 
 > **Note:** `diagrid[holmesgpt]` is intentionally not part of `diagrid[all]`. HolmesGPT ships strict pins on `fastapi`, `uvicorn`, `cachetools`, `mcp`, and `httpx[socks]` that conflict with the looser constraints used by the other agent extras. Install it in its own environment.
+
+> **Note:** Pydantic AI's OpenAI models need the `openai` 3 SDK, but CrewAI needs `openai` below 3, so `pydantic-ai-slim[openai]` can't be installed next to `diagrid[crewai]` or `diagrid[all]`, which includes it. Give a Pydantic AI agent on OpenAI models an environment of its own, or use another model provider, such as Anthropic or Google.
 
 ## Quickstart
 
