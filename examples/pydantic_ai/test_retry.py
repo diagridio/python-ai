@@ -2,201 +2,143 @@
 # SPDX-License-Identifier: BUSL-1.1
 
 """
-Test script to verify Dapr workflow activity retry behavior for Pydantic AI agents.
+Activity retries for a durable Pydantic AI agent on Dapr Workflows.
 
-This test:
-1. Creates an agent with 3 tools that the LLM calls in sequence
-2. Tool 2 raises a ConnectionError on the first 2 attempts, then succeeds
-3. Dapr's retry policy (3 attempts) retries the activity automatically
-4. The workflow completes successfully - tool 1 is NOT re-executed
+This script:
+1. Runs an agent whose model calls three tools in turn
+2. Tool 2 raises a ConnectionError on its first two attempts, then succeeds
+3. The agent's tool retry policy (3 attempts) has Dapr retry the activity
+4. The workflow completes, and tool 1 is not run again
+
+The model is a `FunctionModel` that calls the tools in order, so the demo is
+deterministic and needs no API key. Swap in any model to try it with an LLM.
 
 Usage:
-    rm -f /tmp/pydantic_ai_retry_test_state.json
     dapr run --app-id pydantic-ai-retry-test --resources-path ./resources -- python3 test_retry.py
 """
 
-import asyncio
-import json
-from pathlib import Path
+import threading
+import uuid
+from datetime import timedelta
 
+from dapr.ext.workflow import (
+    DaprWorkflowClient,
+    DaprWorkflowContext,
+    RetryPolicy,
+    WorkflowRuntime,
+    WorkflowStatus,
+)
 from pydantic_ai import Agent
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner
+from diagrid.agent.pydantic_ai import DaprWorkflowDurability, run_durable
 
-# State file to track execution attempts
-STATE_FILE = Path("/tmp/pydantic_ai_retry_test_state.json")
-SESSION_ID = "retry-test"
+STEPS = ("step_one", "step_two", "step_three")
+_lock = threading.Lock()
+counts = {step: 0 for step in STEPS}
 
 
-def log(msg: str):
-    """Print with immediate flush."""
+def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def load_state() -> dict:
-    """Load the test state from file."""
-    if STATE_FILE.exists():
-        with open(STATE_FILE, "r") as f:
-            return json.load(f)
-    return {
-        "tool1_count": 0,
-        "tool2_count": 0,
-        "tool3_count": 0,
-    }
+def call_steps_in_order(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Call each tool in its own response, one after the other, then answer."""
+    turn = (len(messages) - 1) // 2
+    if turn < len(STEPS):
+        return ModelResponse(parts=[ToolCallPart(STEPS[turn], {})])
+    return ModelResponse(parts=[TextPart("All three steps completed.")])
 
 
-def save_state(state: dict):
-    """Save the test state to file."""
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
-
-
-# Global state for tracking attempts
-attempt_state = load_state()
-
-
-def step_one(input_data: str) -> str:
-    """Initialize data for the workflow. This is the first step."""
-    attempt_state["tool1_count"] += 1
-    save_state(attempt_state)
-    log(f"\n>>> TOOL 1 EXECUTED (attempt #{attempt_state['tool1_count']})")
-    return f"Step 1 completed: Initialized with '{input_data}'. Now call step_two."
-
-
-def step_two(data: str) -> str:
-    """Process the data from step one. This is the second step."""
-    attempt_state["tool2_count"] += 1
-    save_state(attempt_state)
-    count = attempt_state["tool2_count"]
-    log(f"\n>>> TOOL 2 EXECUTING (attempt #{count})")
-
-    if count <= 2:
-        log(f">>> TOOL 2: RAISING ConnectionError (attempt {count}/3)")
-        raise ConnectionError(f"Chaos: LLM call failed (attempt {count})")
-
-    log(">>> TOOL 2 COMPLETED SUCCESSFULLY on attempt #3")
-    return f"Step 2 completed: Processed '{data}'. Now call step_three."
-
-
-def step_three(processed_data: str) -> str:
-    """Finalize and return the results. This is the third and final step."""
-    attempt_state["tool3_count"] += 1
-    save_state(attempt_state)
-    log(f"\n>>> TOOL 3 EXECUTED (attempt #{attempt_state['tool3_count']})")
-    return (
-        f"Step 3 completed: Final result based on '{processed_data}'. All steps done!"
-    )
-
-
-# Create the agent
 agent = Agent(
-    "openai:gpt-4o-mini",
-    system_prompt="""You are a sequential task processor that MUST call tools in a specific order.
-    You MUST call all three tools in sequence:
-    1. First call 'step_one' with the input
-    2. Then call 'step_two' with the output from step 1
-    3. Finally call 'step_three' with the output from step 2
-
-    Do NOT skip any steps. Each tool must be called exactly once in order.""",
-    tools=[step_one, step_two, step_three],
+    FunctionModel(call_steps_in_order),
+    name="retry_agent",
+    capabilities=[
+        DaprWorkflowDurability(
+            # Retry a failed tool activity up to 3 attempts, 1s apart, then 2s.
+            tool_retry_policy=RetryPolicy(
+                first_retry_interval=timedelta(seconds=1),
+                max_number_of_attempts=3,
+                backoff_coefficient=2.0,
+            )
+        )
+    ],
 )
 
-PROMPT = """Process the input "test_data_123" through all three steps.
 
-You MUST:
-1. Call step_one with "test_data_123"
-2. Call step_two with the result from step 1
-3. Call step_three with the result from step 2
-
-Call each tool exactly once in sequence."""
+def record(step: str) -> int:
+    with _lock:
+        counts[step] += 1
+        log(f"\n>>> {step.upper()} EXECUTING (attempt #{counts[step]})")
+        return counts[step]
 
 
-async def main():
-    """Run the retry test."""
-    # Reset state (both on-disk and in-memory)
-    save_state({"tool1_count": 0, "tool2_count": 0, "tool3_count": 0})
-    attempt_state.update({"tool1_count": 0, "tool2_count": 0, "tool3_count": 0})
+@agent.tool_plain
+async def step_one() -> str:
+    """The first step."""
+    record("step_one")
+    return "Step 1 done."
 
-    log(f"\n{'=' * 60}")
-    log("RETRY TEST - Pydantic AI")
-    log(f"{'=' * 60}")
-    log("Tool 2 will fail on attempts 1 and 2, succeed on attempt 3")
-    log("Dapr retry policy: max 3 attempts, exponential backoff")
-    log(f"{'=' * 60}\n")
 
-    runner = DaprWorkflowAgentRunner(
-        agent=agent,
-        name="retry-test",
-        max_iterations=10,
-    )
+@agent.tool_plain
+async def step_two() -> str:
+    """The second step, which fails on its first two attempts."""
+    attempt = record("step_two")
+    if attempt <= 2:
+        log(f">>> STEP_TWO: raising ConnectionError (attempt {attempt}/3)")
+        raise ConnectionError(f"Simulated transient failure (attempt {attempt})")
+    return "Step 2 done."
 
+
+@agent.tool_plain
+async def step_three() -> str:
+    """The third step."""
+    record("step_three")
+    return "Step 3 done."
+
+
+def retry_workflow(ctx: DaprWorkflowContext, prompt: str):
+    result = yield from run_durable(ctx, lambda: agent.run(prompt))
+    return result.output
+
+
+def main() -> None:
+    log(f"\n{'=' * 60}\nRETRY TEST - Pydantic AI\n{'=' * 60}")
+    log("Step two fails on attempts 1 and 2, and succeeds on attempt 3")
+
+    runtime = WorkflowRuntime()
+    runtime.register_workflow(retry_workflow)
+    DaprWorkflowDurability.from_agent(agent).register(runtime)
+    runtime.start()
     try:
-        runner.start()
-        log("Agent runtime started")
-        await asyncio.sleep(1)
-
-        async for event in runner.run_async(
-            user_message=PROMPT,
-            session_id=SESSION_ID,
-        ):
-            event_type = event["type"]
-            log(f"Event: {event_type}")
-
-            if event_type == "workflow_started":
-                log(f"Workflow started: {event.get('workflow_id')}")
-            elif event_type == "workflow_status_changed":
-                log(f"Status: {event.get('status')}")
-            elif event_type == "workflow_completed":
-                print_completion(event)
-                break
-            elif event_type == "workflow_failed":
-                log(f"\nWorkflow FAILED: {event.get('error')}")
-                print_verification()
-                break
-
-    except KeyboardInterrupt:
-        log("\nInterrupted by user")
+        client = DaprWorkflowClient()
+        instance_id = client.schedule_new_workflow(
+            retry_workflow,
+            input="Run all three steps.",
+            instance_id=f"pydantic-ai-retry-{uuid.uuid4().hex[:8]}",
+        )
+        final = client.wait_for_workflow_completion(instance_id, timeout_in_seconds=120)
     finally:
-        runner.shutdown()
-        log("Workflow runtime stopped")
+        runtime.shutdown()
 
-
-def print_completion(event: dict):
-    """Print completion summary."""
-    log(f"\n{'=' * 60}")
-    log("WORKFLOW COMPLETED!")
-    log(f"{'=' * 60}")
-    log(f"Final Response:\n{event.get('final_response')}")
-    log(f"Iterations: {event.get('iterations')}")
-    print_verification()
-
-
-def print_verification():
-    """Print the verification results."""
-    final_state = load_state()
-    log(f"\n{'=' * 60}")
-    log("VERIFICATION:")
-    log(f"{'=' * 60}")
-    log(f"Tool 1 executions: {final_state['tool1_count']} (expected: 1)")
+    log(f"\n{'=' * 60}\nVERIFICATION\n{'=' * 60}")
+    log(f"Workflow status: {final.runtime_status.name if final else 'not found'}")
+    log(f"Step one executions:   {counts['step_one']} (expected: 1)")
     log(
-        f"Tool 2 executions: {final_state['tool2_count']} (expected: 3 = 2 failures + 1 success)"
+        f"Step two executions:   {counts['step_two']} (expected: 3 = 2 failures + 1 success)"
     )
-    log(f"Tool 3 executions: {final_state['tool3_count']} (expected: 1)")
-
+    log(f"Step three executions: {counts['step_three']} (expected: 1)")
     if (
-        final_state["tool1_count"] == 1
-        and final_state["tool2_count"] == 3
-        and final_state["tool3_count"] == 1
+        final is not None
+        and final.runtime_status == WorkflowStatus.COMPLETED
+        and counts == {"step_one": 1, "step_two": 3, "step_three": 1}
     ):
         log("\n>>> TEST PASSED: Retry worked!")
-        log(">>> Tool 2 was retried by Dapr and succeeded on attempt 3.")
-        log(">>> Tool 1 was NOT re-executed (durable checkpoint preserved).")
-    elif final_state["tool2_count"] < 3 and final_state["tool3_count"] == 0:
-        log("\n>>> TEST FAILED: Tool 2 errors were swallowed instead of retried.")
-        log(">>> The workflow completed without Dapr retrying the failed activity.")
+        log(">>> Dapr retried step two's activity, and step one did not run again.")
     else:
-        log("\n>>> UNEXPECTED: Check execution counts above.")
+        log("\n>>> TEST FAILED: check the execution counts above.")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

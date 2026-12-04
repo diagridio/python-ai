@@ -218,6 +218,16 @@ class TestPydanticAIMapper(unittest.TestCase):
 
         self.assertIsNone(result.agent.system_prompt)
 
+    def test_system_prompt_from_pydantic_ai_instructions(self):
+        """Pydantic AI 2.x wraps each `instructions=` string in a `SourcedInstruction`."""
+        from pydantic_ai import Agent
+
+        agent = Agent("test", name="test-agent", instructions="Answer briefly.")
+
+        result = self.mapper.map_agent_metadata(agent, "edge")
+
+        self.assertEqual(result.agent.system_prompt, "Answer briefly.")
+
     def test_system_prompt_skips_callables_in_instructions(self):
         """Callable entries in _instructions should be skipped."""
         agent = mock.Mock()

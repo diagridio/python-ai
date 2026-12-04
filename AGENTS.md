@@ -44,6 +44,15 @@ Eleven framework extras — `langgraph`, `crewai`, `adk`, `strands`,
 normalises the underscores, so `diagrid[openai-agents]` and
 `diagrid[openai_agents]` are the same extra.
 
+- **`pydantic_ai` is the one framework extra without `agent-core`, and has no
+  runner.** `DaprWorkflowDurability` and `run_durable` need only
+  `dapr[workflow]`. Pulling `agent-core` in would make
+  `pydantic-ai-slim[openai]` uninstallable beside the extra: dapr-agents caps
+  `openai` below 3, and every Pydantic AI release with the durable execution
+  API the integration uses pins its `openai` extra to openai 3. The same cap
+  keeps the lock's `openai` too old for Pydantic AI's OpenAI models (its
+  Anthropic and Google SDKs are older than Pydantic AI accepts, too), so the
+  Pydantic AI tests use `TestModel` and `FunctionModel`.
 - **`identity` and `awsbedrock` are the two non-framework extras.**
   `diagrid.identity` itself imports on a bare install; `asgi`, `verifier` and
   `http` each need it. Its `starlette` floor is deliberately the 1.x line the
@@ -126,12 +135,13 @@ uv run pytest tests -m "not integration"
 - **Never name a directory under `tests/` after a top-level import package.**
   `pythonpath = ["."]` plus pytest's prepend import mode puts `tests/agent/` on
   `sys.path`, so `tests/agent/crewai/__init__.py` shadows the real `crewai`.
-  Four directories collide today — `crewai`, `langgraph`, `pydantic_ai`,
-  `deepagents` — and the workarounds are the price: `_import_unshadowed` in
+  Three directories collide today — `crewai`, `langgraph` and `deepagents` —
+  and the workarounds are the price: `_import_unshadowed` in
   `tests/e2e/conftest.py` and the `sys.path` / `__path__` surgery in
-  `tests/agent/deepagents/conftest.py`. Three later ones dodge it by suffix
-  (`langchain_ext`, `smolagents_ext`, `strands_ext`) precisely because
-  `langchain`, `smolagents` and `strands` *are* importable top-level names. The
+  `tests/agent/deepagents/conftest.py`. Four later ones dodge it by suffix
+  (`langchain_ext`, `smolagents_ext`, `strands_ext`, `pydantic_ai_ext`)
+  precisely because `langchain`, `smolagents`, `strands` and `pydantic_ai`
+  *are* importable top-level names. The
   rest are safe only by accident: `adk`, `openai_agents`, `claude_agents` and
   `holmesgpt` import as `google.adk`, `agents`, `claude_agent_sdk` and `holmes`.
   Check with `python -c "import <name>"` and use the `_ext` suffix if it resolves.
@@ -186,6 +196,10 @@ OLLAMA_ENDPOINT=http://localhost:11434/v1 OLLAMA_MODEL=qwen3:0.6b \
   `DaprAgentWorkflow` in `diagrid/agent/strands/durable_agent.py` is the one that
   builds them from the agent name — `dapr.strands.<TitleCaseName>.call_model` and
   `.execute_tool` — so **there, renaming the agent moves the activities too.**
+  Pydantic AI's activities are named by Pydantic AI's own `JournalOperationNamer`
+  — `<agent>__model.request`, `<agent>__function_toolset__<agent>.call_tool`,
+  `<agent>__mcp_server__<id>.get_tools` and so on — so **renaming the agent or a
+  toolset ID moves them.**
   LangGraph registers one activity per graph node, named after the node
   (`node_activity_name` in `diagrid/agent/langgraph/workflow.py`), so **renaming
   a node renames its activity.** Instances started before the
@@ -194,7 +208,9 @@ OLLAMA_ENDPOINT=http://localhost:11434/v1 OLLAMA_MODEL=qwen3:0.6b \
   framework package passes `.to_dict()` into `ctx.call_activity` and calls
   `.from_dict()` on the result; Dapr serialises in between. Channel values must
   be JSON-native, or install a custom serialiser with `set_serializer()`. Values
-  come back as the types JSON produces, not the types you put in.
+  come back as the types JSON produces, not the types you put in. Pydantic AI
+  has no `workflow.py`: its activities carry the JSON that Pydantic AI's
+  durable execution API dumps and validates (`diagrid/agent/pydantic_ai/_transports.py`).
 - **Component discovery is by exact name and fails silently.**
   `diagrid/agent/core/discovery.py` calls `DaprClient.get_metadata()` once (cached
   for the process) and matches components named exactly `agent-configuration`,
@@ -258,7 +274,7 @@ reaches:
   unpinned upstream `latest` tag (`andydunstall/piko`) and so is the one most
   likely to break.
 - **Most framework runners are untested.** Only `claude_agents`, `deepagents`,
-  `pydantic_ai` and `holmesgpt` have a `test_runner.py`; `adk`, `crewai`,
+  and `holmesgpt` have a `test_runner.py` (`pydantic_ai` has no runner); `adk`, `crewai`,
   `langchain`, `langgraph`, `openai_agents`, `smolagents` and `strands` do not.
   Nor do `adk/plugin.py`, `strands/durable_agent.py` or `strands/hooks.py`.
 - Every sidecar-touching path is covered only by `tests/e2e/`, which needs a live

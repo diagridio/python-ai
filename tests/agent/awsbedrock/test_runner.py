@@ -112,7 +112,7 @@ class AdapterTest(unittest.TestCase):
         )
 
     def test_message_runners(self):
-        for module in ("openai_agents", "pydantic_ai", "adk", "claude_agents"):
+        for module in ("openai_agents", "adk", "claude_agents"):
             with self.subTest(module):
                 runner = make_runner(module)
                 self.assert_round_trip(
@@ -255,7 +255,6 @@ class ErrorTest(unittest.TestCase):
         ]
         for module in (
             "openai_agents",
-            "pydantic_ai",
             "adk",
             "claude_agents",
             "langchain",

@@ -39,8 +39,9 @@ pip install "diagrid[adk]"
 # For Strands
 pip install "diagrid[strands]"
 
-# For Pydantic AI
-pip install "diagrid[pydantic_ai]"
+# For Pydantic AI, plus the Pydantic AI extra of your model provider, such as
+# [openai], [anthropic] or [google] (or the full `pydantic-ai`, which has them all)
+pip install "diagrid[pydantic_ai]" "pydantic-ai-slim[openai]"
 
 # For OpenAI Agents
 pip install "diagrid[openai_agents]"

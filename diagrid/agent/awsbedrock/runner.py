@@ -120,8 +120,8 @@ class TranscriptAdapter:
 
 class MessagesAdapter(TranscriptAdapter):
     """What AgentcoreRunner needs to know about diagrid's runners that keep the run's
-    messages in the workflow input: OpenAI Agents, Pydantic AI, Google ADK, Claude
-    Agent SDK, LangChain and smolagents.
+    messages in the workflow input: OpenAI Agents, Google ADK, Claude Agent SDK,
+    LangChain and smolagents.
 
     A run takes the task as text and stores it as the first user message, which
     comes after the system prompt when the runner adds one, prefixed with
@@ -220,7 +220,6 @@ class LangGraphAdapter(TranscriptAdapter):
 ADAPTERS = {
     "diagrid.agent.strands.runner.DaprWorkflowAgentRunner": StrandsAdapter(),
     "diagrid.agent.openai_agents.runner.DaprWorkflowAgentRunner": MessagesAdapter(),
-    "diagrid.agent.pydantic_ai.runner.DaprWorkflowAgentRunner": MessagesAdapter(),
     "diagrid.agent.adk.runner.DaprWorkflowAgentRunner": MessagesAdapter(),
     "diagrid.agent.claude_agents.runner.DaprWorkflowAgentRunner": MessagesAdapter(),
     "diagrid.agent.langchain.runner.DaprWorkflowAgentRunner": MessagesAdapter(),

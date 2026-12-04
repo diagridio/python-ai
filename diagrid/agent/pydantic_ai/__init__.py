@@ -1,102 +1,44 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Diagrid Agent Pydantic AI - Durable execution of Pydantic AI agents using Dapr Workflows.
+"""Durable execution for Pydantic AI agents on Dapr Workflows.
 
-This extension enables durable execution of Pydantic AI agents using Dapr Workflows.
-Each tool execution in an agent runs as a separate Dapr Workflow activity,
-providing fault tolerance, durability, and observability.
+Give the agent a `DaprWorkflowDurability` capability and call it from a Dapr workflow with
+`run_durable`. Its model requests and tool calls then run as workflow activities, so a run that
+crashes resumes from its last completed activity.
 
-Example:
-    ```python
-    from pydantic_ai import Agent
-    from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner
+```python
+from dapr.ext.workflow import DaprWorkflowContext, WorkflowRuntime
+from pydantic_ai import Agent
+from diagrid.agent.pydantic_ai import DaprWorkflowDurability, run_durable
 
-    def search_web(query: str) -> str:
-        return f"Results for: {query}"
+agent = Agent(
+    "openai:gpt-6.1-sol",
+    name="weather",
+    instructions="Answer questions about the weather.",
+    capabilities=[DaprWorkflowDurability()],
+)
 
-    agent = Agent(
-        "openai:gpt-4o-mini",
-        system_prompt="You help users find accurate information.",
-        tools=[search_web],
-    )
 
-    runner = DaprWorkflowAgentRunner(agent=agent, name="research-assistant")
-    runner.start()
+def weather_workflow(ctx: DaprWorkflowContext, prompt: str):
+    result = yield from run_durable(ctx, lambda: agent.run(prompt))
+    return result.output
 
-    async for event in runner.run_async(
-        user_message="Search for recent AI news",
-        session_id="session-123",
-    ):
-        print(event)
 
-    runner.shutdown()
-    ```
-
-Benefits:
-    - Fault tolerance: Agents automatically resume from the last successful
-      activity on failure or restart
-    - Durability: Agent state is persisted and can survive process restarts
-    - Observability: Full visibility into agent execution through Dapr's
-      workflow APIs and dashboard
-    - Scalability: Workflows can be distributed across multiple instances
-
-Install:
-    pip install diagrid
+runtime = WorkflowRuntime()
+runtime.register_workflow(weather_workflow)
+DaprWorkflowDurability.from_agent(agent).register(runtime)
+runtime.start()
+```
 """
 
-from diagrid.agent.pydantic_ai.runner import DaprWorkflowAgentRunner
-from diagrid.agent.pydantic_ai.state import DaprMemoryStore
-from diagrid.agent.pydantic_ai.models import (
-    AgentConfig,
-    AgentWorkflowInput,
-    AgentWorkflowOutput,
-    CallLlmInput,
-    CallLlmOutput,
-    ExecuteToolInput,
-    ExecuteToolOutput,
-    Message,
-    MessageRole,
-    ToolCall,
-    ToolDefinition,
-    ToolResult,
-)
-from diagrid.agent.pydantic_ai.workflow import (
-    agent_workflow,
-    call_llm_activity,
-    execute_tool_activity,
-    register_tool,
-    get_registered_tool,
-    clear_tool_registry,
-)
-from diagrid.agent.pydantic_ai.version import __version__
+from ._bridge import run_durable
+from ._capability import DaprWorkflowDurability, ToolRetryPolicyResolver
+from .version import __version__
 
 __all__ = [
-    # Main runner class
-    "DaprWorkflowAgentRunner",
-    # State
-    "DaprMemoryStore",
-    # Data models
-    "AgentConfig",
-    "AgentWorkflowInput",
-    "AgentWorkflowOutput",
-    "CallLlmInput",
-    "CallLlmOutput",
-    "ExecuteToolInput",
-    "ExecuteToolOutput",
-    "Message",
-    "MessageRole",
-    "ToolCall",
-    "ToolDefinition",
-    "ToolResult",
-    # Workflow and activities (for advanced usage)
-    "agent_workflow",
-    "call_llm_activity",
-    "execute_tool_activity",
-    # Tool registry (for advanced usage)
-    "register_tool",
-    "get_registered_tool",
-    "clear_tool_registry",
-    # Version
+    "DaprWorkflowDurability",
+    "ToolRetryPolicyResolver",
+    "run_durable",
     "__version__",
 ]

@@ -53,7 +53,8 @@ _ADAPTERS: tuple[tuple[str, str], ...] = (
     ("diagrid.agent.adk", "DaprWorkflowAgentRunner"),
     ("diagrid.agent.strands", "DaprWorkflowAgentRunner"),
     ("diagrid.agent.openai_agents", "DaprWorkflowAgentRunner"),
-    ("diagrid.agent.pydantic_ai", "DaprWorkflowAgentRunner"),
+    # Pydantic AI has no runner: its entry point is a durability capability.
+    ("diagrid.agent.pydantic_ai", "DaprWorkflowDurability"),
     ("diagrid.agent.deepagents", "DaprWorkflowDeepAgentRunner"),
     ("diagrid.agent.holmesgpt", "DaprWorkflowHolmesRunner"),
     ("diagrid.agent.claude_agents", "DaprWorkflowAgentRunner"),
