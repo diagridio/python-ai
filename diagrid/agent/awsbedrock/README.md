@@ -45,7 +45,7 @@ AgentcoreRunner(runner).serve()
 
 ## Supported Runners
 
-`AgentcoreRunner` has an adapter for the runners of these extensions: Strands, OpenAI Agents, Google ADK, Claude Agent SDK, LangChain, smolagents, CrewAI, LangGraph and Deep Agents. A LangGraph graph must keep its conversation in a `messages` state key.
+`AgentcoreRunner` has an adapter for the runners of these extensions: Strands, OpenAI Agents, Pydantic AI, Google ADK, Claude Agent SDK, LangChain, smolagents, CrewAI, LangGraph and Deep Agents. A LangGraph graph must keep its conversation in a `messages` state key.
 
 HolmesGPT's runner is not supported. Its runs can wait for a tool approval, and the AgentCore HTTP contract has no request to send one.
 

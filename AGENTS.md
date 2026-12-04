@@ -44,15 +44,17 @@ Eleven framework extras — `langgraph`, `crewai`, `adk`, `strands`,
 normalises the underscores, so `diagrid[openai-agents]` and
 `diagrid[openai_agents]` are the same extra.
 
-- **`pydantic_ai` is the one framework extra without `agent-core`, and has no
-  runner.** `DaprWorkflowDurability` and `run_durable` need only
-  `dapr[workflow]`. Pulling `agent-core` in would make
-  `pydantic-ai-slim[openai]` uninstallable beside the extra: dapr-agents caps
-  `openai` below 3, and every Pydantic AI release with the durable execution
-  API the integration uses pins its `openai` extra to openai 3. The same cap
-  keeps the lock's `openai` too old for Pydantic AI's OpenAI models (its
-  Anthropic and Google SDKs are older than Pydantic AI accepts, too), so the
-  Pydantic AI tests use `TestModel` and `FunctionModel`.
+- **`pydantic_ai` is the one framework extra that doesn't install `agent-core`**
+  (`deepagents` gets it through `diagrid[langgraph]`). `DaprWorkflowDurability`
+  and `run_durable` need only `dapr[workflow]`; `DaprWorkflowAgentRunner`, the
+  Catalyst layer on top of them, needs `agent-core` too, and with it about a
+  hundred packages the capability doesn't use. Every Pydantic AI release with
+  the durable execution API the integration uses pins its `openai` extra to
+  openai 3, and crewai caps `openai` below 3, so `pydantic-ai-slim[openai]`
+  can't be installed beside `crewai` or `all`. The same cap keeps the lock's
+  `openai` too old for Pydantic AI's OpenAI models (its Anthropic and Google
+  SDKs are older than Pydantic AI accepts, too), so the Pydantic AI tests use
+  `TestModel` and `FunctionModel`.
 - **`identity` and `awsbedrock` are the two non-framework extras.**
   `diagrid.identity` itself imports on a bare install; `asgi`, `verifier` and
   `http` each need it. Its `starlette` floor is deliberately the 1.x line the
@@ -274,7 +276,7 @@ reaches:
   unpinned upstream `latest` tag (`andydunstall/piko`) and so is the one most
   likely to break.
 - **Most framework runners are untested.** Only `claude_agents`, `deepagents`,
-  and `holmesgpt` have a `test_runner.py` (`pydantic_ai` has no runner); `adk`, `crewai`,
+  `pydantic_ai` (in `tests/agent/pydantic_ai_ext/`) and `holmesgpt` have a `test_runner.py`; `adk`, `crewai`,
   `langchain`, `langgraph`, `openai_agents`, `smolagents` and `strands` do not.
   Nor do `adk/plugin.py`, `strands/durable_agent.py` or `strands/hooks.py`.
 - Every sidecar-touching path is covered only by `tests/e2e/`, which needs a live

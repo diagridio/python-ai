@@ -55,7 +55,7 @@ Both tests drive the agent with a `FunctionModel` that calls the tools in order,
 
 A research assistant with three tools (`get_weather`, `search_web`, `get_datetime`), running on a real model. Its model is `openai:gpt-6.1-sol` unless you set `PYDANTIC_AI_MODEL`.
 
-Pydantic AI's OpenAI models need the `openai` 3 SDK, which this repo's environment holds back: `dapr-agents` and `crewai` cap `openai` below 3. So run this example in its own virtual environment, with this repo's `diagrid` and Pydantic AI's OpenAI support:
+Pydantic AI's OpenAI models need the `openai` 3 SDK, which this repo's environment holds back, because `crewai` caps `openai` below 3. So run this example in its own virtual environment, with this repo's `diagrid` and Pydantic AI's OpenAI support:
 
 ```bash
 cd examples/pydantic_ai
@@ -89,7 +89,7 @@ def research_workflow(ctx: DaprWorkflowContext, prompt: str):
 
 runtime = WorkflowRuntime()
 runtime.register_workflow(research_workflow)
-DaprWorkflowDurability.from_agent(agent).register(runtime)  # Before starting the runtime.
+DaprWorkflowDurability.register_agent(agent, runtime)  # Before starting the runtime.
 runtime.start()
 ```
 
@@ -99,3 +99,50 @@ runtime.start()
 4. If the process crashes, Dapr replays the workflow from its history: completed activities return their recorded results instead of running again, and the activity that was running when the process died runs again.
 
 The agent's own code that runs in the workflow, such as instruction functions, output validators and tools with `durable=False`, is replayed with it, so keep it deterministic and free of I/O. Activities can run more than once, so make tools with side effects idempotent.
+
+## Approvals and Other Human Input
+
+A tool that needs approval (`requires_approval=True`, or one that raises `ApprovalRequired` or `CallDeferred`) ends the run with `DeferredToolRequests` as its output. The workflow can then wait for a person through a Dapr external event, and run the agent again with their decision:
+
+```python
+from pydantic_ai import DeferredToolRequests, DeferredToolResults
+
+
+def approval_workflow(ctx: DaprWorkflowContext, prompt: str):
+    result = yield from run_durable(ctx, lambda: agent.run(prompt))
+    if not isinstance(result.output, DeferredToolRequests):
+        return result.output
+    decision = yield ctx.wait_for_external_event("approval")
+    approvals = {call.tool_call_id: decision["approved"] for call in result.output.approvals}
+    resumed = yield from run_durable(
+        ctx,
+        lambda: agent.run(
+            message_history=result.all_messages(),
+            deferred_tool_results=DeferredToolResults(approvals=approvals),
+        ),
+    )
+    return resumed.output
+```
+
+Give the agent `output_type=[str, DeferredToolRequests]`, and send the decision with `DaprWorkflowClient().raise_workflow_event(instance_id, "approval", data={"approved": True})`. Pydantic AI's own waits for external events, such as a `HandleDeferredToolCalls` handler that takes a resume token, aren't supported in a Dapr workflow and raise a `UserError`.
+
+## Secrets and Dependencies
+
+Each activity's input holds the run's dependencies and its tool calls' arguments, secrets included, and Dapr stores it in the workflow's history in its state store, in plaintext. Give tools their credentials from the worker's environment or a [Dapr secret store](https://docs.dapr.io/developing-applications/building-blocks/secrets/), not through `deps` or tool arguments.
+
+## Running on Diagrid Catalyst
+
+`DaprWorkflowAgentRunner` wraps the same capability with Diagrid's platform features: it registers the agent in the Catalyst agent registry, uses the `agent-memory` state store, serves the agent over HTTP with `serve()` and telemetry, and can be served on Amazon Bedrock AgentCore. It registers a workflow that runs the agent on a task, under the name Catalyst expects (`dapr.pydanticai.<Name>.workflow`):
+
+```python
+from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner
+
+runner = DaprWorkflowAgentRunner(agent)  # The agent needs `DaprWorkflowDurability`.
+runner.serve(port=8001)
+```
+
+The runner also needs the `agent-core` extra. Install it with your model provider's Pydantic AI extra:
+
+```bash
+pip install "diagrid[pydantic_ai,agent-core]" "pydantic-ai-slim[openai]"
+```

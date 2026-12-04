@@ -57,7 +57,7 @@ from pydantic_ai.toolsets import ToolsetTool
 from pydantic_ai.toolsets.function import FunctionToolsetTool
 
 from ._backend import DaprWorkflowOperationBackend, SerializationFailure
-from ._bridge import current_loop, next_run_number
+from ._bridge import current_loop, next_run_key
 from ._run_context import ActivityRunContext, ContextSnapshot
 from ._transports import DaprWorkflowParameterTransports
 
@@ -76,12 +76,16 @@ class DaprWorkflowDurability(BaseDurabilityCapability[AgentDepsT]):
 
     Write the workflow yourself and call the agent from it with `run_durable`. Before starting
     the workflow runtime, register the agent's activities on it with
-    `DaprWorkflowDurability.from_agent(agent).register(runtime)`. Outside a workflow, the agent
-    runs as it would without this capability.
+    `DaprWorkflowDurability.register_agent(agent, runtime)`. Outside a workflow, the agent runs as
+    it would without this capability.
 
     Activities can run more than once, so keep their side effects idempotent, using
     `RunContext.run_id` and `RunContext.tool_call_id` as keys. Dependencies must be JSON
     serializable: activities rebuild them from the agent's `deps_type`.
+
+    Each activity's input, which holds the run's dependencies and its tool calls' arguments,
+    secrets included, is stored in the workflow's history in the Dapr state store, in plaintext.
+    Give tools credentials from the worker's environment or a Dapr secret store instead.
     """
 
     engine_spec: ClassVar[DurabilityEngineSpec] = DurabilityEngineSpec(
@@ -179,11 +183,31 @@ class DaprWorkflowDurability(BaseDurabilityCapability[AgentDepsT]):
             )
         return self._backend
 
+    @classmethod
+    def register_agent(
+        cls, agent: AbstractAgent[Any, Any], runtime: WorkflowRuntime
+    ) -> None:
+        """Register an agent's activities on a workflow runtime, before starting it.
+
+        Register your workflows on the runtime yourself.
+
+        Raises:
+            UserError: If the agent doesn't have a `DaprWorkflowDurability` capability.
+        """
+        capability = cls.from_agent(agent)
+        if capability is None:
+            raise UserError(
+                f"Agent {agent.name!r} has no `DaprWorkflowDurability` capability: "
+                "add `capabilities=[DaprWorkflowDurability()]` to the `Agent`."
+            )
+        capability.register(runtime)
+
     def register(self, runtime: WorkflowRuntime) -> None:
         """Register the agent's activities on a workflow runtime, before starting it.
 
-        Call it on the bound capability `DaprWorkflowDurability.from_agent(agent)` returns.
-        Register your workflows on the runtime yourself.
+        Call it on the bound capability `DaprWorkflowDurability.from_agent(agent)` returns, or use
+        `DaprWorkflowDurability.register_agent(agent, runtime)`. Register your workflows on the
+        runtime yourself.
         """
         self.get_durable_operation_backend().register_activities(runtime)
 
@@ -215,7 +239,7 @@ class DaprWorkflowDurability(BaseDurabilityCapability[AgentDepsT]):
         loop = current_loop()
         if loop is None:
             return None
-        return f"{loop.context.instance_id}:{self.name}:{next_run_number(loop.context)}"
+        return f"{loop.context.instance_id}:{self.name}:{next_run_key(loop.context)}"
 
     def get_default_conversation_id(self, run_id: str) -> str | None:
         return conversation_id_from_run_id(run_id) if self.in_durable_context else None

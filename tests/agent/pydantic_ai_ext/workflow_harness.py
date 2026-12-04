@@ -5,7 +5,9 @@
 
 Workflows and activities are registered through a real `WorkflowRuntime`, so they get the SDK's own
 wrappers, and each turn runs through the SDK's own orchestration and activity executors. Only the
-sidecar's part is played here: recording history, dispatching activities and firing timers.
+sidecar's part is played here: recording history, dispatching activities, firing timers and
+delivering external events. The executors and history helpers are private to the Dapr SDK, so a
+Dapr upgrade can require updating this module.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import logging
 from collections import deque
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import dapr.ext.workflow._durabletask.internal.helpers as ph
@@ -77,9 +79,7 @@ class InMemoryWorkflows:
         return self.runtime._WorkflowRuntime__worker._registry  # type: ignore[attr-defined]
 
     def register(self, agent: AbstractAgent[Any, Any]) -> None:
-        capability = DaprWorkflowDurability.from_agent(agent)
-        assert capability is not None
-        capability.register(self.runtime)
+        DaprWorkflowDurability.register_agent(agent, self.runtime)
 
     def schedule(
         self,
@@ -152,9 +152,18 @@ class InMemoryWorkflows:
             self.timers.append((instance_id, action.id, action.createTimer))
         elif action.HasField("completeWorkflow"):
             completed = action.completeWorkflow
-            record.output = (
-                completed.result.value if completed.HasField("result") else None
-            )
+            result = completed.result.value if completed.HasField("result") else None
+            if completed.workflowStatus == pb.ORCHESTRATION_STATUS_CONTINUED_AS_NEW:
+                # A new execution of the same instance, which starts later, from the new input.
+                self.now += timedelta(seconds=1)
+                restarted = Instance(name=record.name, input=result)
+                restarted.new_events = [
+                    ph.new_execution_started_event(record.name, instance_id, result),
+                    *completed.carryoverEvents,
+                ]
+                self.instances[instance_id] = restarted
+                return
+            record.output = result
             if completed.workflowStatus == pb.ORCHESTRATION_STATUS_COMPLETED:
                 record.status = "COMPLETED"
             else:
@@ -181,6 +190,13 @@ class InMemoryWorkflows:
         else:
             event = ph.new_task_completed_event(task_id, result)
         self.instances[instance_id].new_events.append(event)
+
+    def raise_event(self, instance_id: str, name: str, data: object = None) -> None:
+        """Deliver an external event to a workflow, as `DaprWorkflowClient.raise_workflow_event` does."""
+        encoded = shared.to_json(data) if data is not None else None
+        self.instances[instance_id].new_events.append(
+            ph.new_event_raised_event(name, encoded)
+        )
 
     def fire_timers(self) -> None:
         deadline = min(timer.fireAt.ToDatetime() for _, _, timer in self.timers)

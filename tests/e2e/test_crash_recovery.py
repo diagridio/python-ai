@@ -600,7 +600,7 @@ def _write_pydantic_ai_crash_helper(state_file: Path) -> str:
 
         runtime = WorkflowRuntime()
         runtime.register_workflow(crash_recovery_workflow)
-        DaprWorkflowDurability.from_agent(agent).register(runtime)
+        DaprWorkflowDurability.register_agent(agent, runtime)
         # Starting the runtime also picks up the workflow run 1 left in flight.
         runtime.start()
         try:

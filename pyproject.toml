@@ -101,18 +101,21 @@ claude_agents = [
     "diagrid[agent-core]",
 ]
 pydantic_ai = [
-    # 2.78 or later: `DaprWorkflowDurability` is built on Pydantic AI's public
-    # durable execution API (`pydantic_ai.durable_exec`).
+    # 2.79 or later: `DaprWorkflowDurability` is built on Pydantic AI's public
+    # durable execution API (`pydantic_ai.durable_exec`), and from 2.79 that API
+    # prepares function tool arguments for engines like it, so a secret crosses
+    # into an activity with its value instead of its '**********' mask. Below 3:
+    # a major release can change that API.
     #
     # No provider extra: the agent's model is the user's choice, and every
     # Pydantic AI release with that API pins its `openai` extra to openai 3,
-    # which this lock can't hold while dapr-agents and crewai cap openai below 3.
+    # which this lock can't hold while crewai caps openai below 3.
     #
     # No `diagrid[agent-core]` either: the capability needs only
-    # `dapr[workflow]`, a base dependency, and agent-core's dapr-agents caps
-    # openai below 3, which would make `pydantic-ai-slim[openai]`
-    # uninstallable next to this extra.
-    "pydantic-ai-slim>=2.78.0",
+    # `dapr[workflow]`, a base dependency. `DaprWorkflowAgentRunner`, which adds
+    # Catalyst's platform features, needs agent-core, and with it about a
+    # hundred packages the capability doesn't use.
+    "pydantic-ai-slim>=2.79.0,<3",
 ]
 deepagents = [
     "deepagents>=0.5.6",
@@ -199,7 +202,10 @@ diagrid = ["py.typed"]
 exclude-newer = "1 days"
 # dapr-agents is released by the same team, so its fixes are taken the day
 # they ship rather than after the one-day cooldown.
-exclude-newer-package = { dapr-agents = "0 days" }
+# TEMPORARY: pydantic-ai-slim and pydantic-graph 2.79.0 shipped on 2026-12-04,
+# and the `pydantic_ai` extra needs them for secret tool arguments. Remove both
+# entries once 2.79.0 is a day old; the lock doesn't change.
+exclude-newer-package = { dapr-agents = "0 days", pydantic-ai-slim = "0 days", pydantic-graph = "0 days" }
 # Allow pre-release packages when required by a dependency. HolmesGPT pulls
 # in ``azure-mgmt-sql>=4.0.0b21`` (the 4.x line is still in beta on PyPI);
 # without this setting uv refuses to resolve the workspace lock.

@@ -79,7 +79,7 @@ def main() -> None:
     runtime = WorkflowRuntime()
     runtime.register_workflow(research_workflow)
     # Register the agent's activities before starting the runtime.
-    DaprWorkflowDurability.from_agent(agent).register(runtime)
+    DaprWorkflowDurability.register_agent(agent, runtime)
 
     print("Starting Dapr Workflow runtime...")
     runtime.start()

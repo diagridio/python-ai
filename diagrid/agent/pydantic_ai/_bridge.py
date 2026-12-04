@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import heapq
 import itertools
+import logging
 import sys
 import weakref
 from asyncio.tasks import _enter_task, _leave_task
@@ -44,6 +45,7 @@ from collections.abc import (
 from concurrent.futures import Executor, Future
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -57,7 +59,9 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-__all__ = ("run_durable", "current_loop", "next_run_number")
+__all__ = ("run_durable", "current_loop", "next_run_key")
+
+logger = logging.getLogger(__name__)
 
 
 class _InlineExecutor(Executor):
@@ -71,7 +75,7 @@ class _InlineExecutor(Executor):
         future: Future[T] = Future()
         try:
             future.set_result(fn(*args, **kwargs))
-        except BaseException as exc:
+        except Exception as exc:
             future.set_exception(exc)
         return future
 
@@ -82,9 +86,16 @@ _CURRENT_LOOP: ContextVar[_WorkflowLoop | None] = ContextVar(
     "diagrid_pydantic_ai_workflow_loop", default=None
 )
 
-# One counter per workflow execution. The runtime builds a new context each time it replays a
-# workflow from its history, so the counter restarts with it and replays number runs identically.
-_RUN_NUMBERS: weakref.WeakKeyDictionary[DaprWorkflowContext, Iterator[int]] = (
+
+@dataclass
+class _ExecutionRuns:
+    started: str
+    numbers: Iterator[int]
+
+
+# One record per workflow execution. The runtime builds a new context each time it replays a
+# workflow from its history, so the record starts again with it and replays key runs identically.
+_EXECUTION_RUNS: weakref.WeakKeyDictionary[DaprWorkflowContext, _ExecutionRuns] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -94,12 +105,18 @@ def current_loop() -> _WorkflowLoop | None:
     return _CURRENT_LOOP.get()
 
 
-def next_run_number(context: DaprWorkflowContext) -> int:
-    """Number the next agent run in a workflow execution, in the order its code starts them."""
-    counter = _RUN_NUMBERS.get(context)
-    if counter is None:
-        counter = _RUN_NUMBERS[context] = itertools.count()
-    return next(counter)
+def next_run_key(context: DaprWorkflowContext) -> str:
+    """A replay-stable key for the next agent run in a workflow execution.
+
+    It's the time the execution started its first agent run, on the workflow's replay-safe clock,
+    and the run's number in the order the execution's code starts them. `continue_as_new` keeps the
+    instance ID but starts a new execution later in time, so its runs don't reuse the earlier keys.
+    """
+    runs = _EXECUTION_RUNS.get(context)
+    if runs is None:
+        started = context.current_utc_datetime.strftime("%Y%m%dT%H%M%S.%fZ")
+        runs = _EXECUTION_RUNS[context] = _ExecutionRuns(started, itertools.count())
+    return f"{runs.started}:{next(runs.numbers)}"
 
 
 class _WorkflowLoop(asyncio.BaseEventLoop):
@@ -214,6 +231,9 @@ class _WorkflowLoop(asyncio.BaseEventLoop):
             (durable, future) for durable, future in self.pending if not future.done()
         ]
         durable_tasks = [durable for durable, _ in self.pending]
+        self.timers = {
+            when: timer for when, timer in self.timers.items() if not timer.is_complete
+        }
         while self._scheduled and self._scheduled[0].cancelled():
             heapq.heappop(self._scheduled)
         timer: DurableTask[Any] | None = None
@@ -248,6 +268,7 @@ class _WorkflowLoop(asyncio.BaseEventLoop):
     def drive(self, coroutine: Coroutine[Any, Any, T]) -> Generator[Any, Any, T]:
         with self.activated():
             root = self.create_task(coroutine, name="dapr-workflow-agent")
+        error: BaseException | None = None
         try:
             while True:
                 self.deliver()
@@ -265,8 +286,22 @@ class _WorkflowLoop(asyncio.BaseEventLoop):
                     if not waiting.is_failed:
                         raise
                     self.deliver()
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            self._teardown()
+            try:
+                self._teardown()
+            except UserError:
+                # The agent's own error, or the `GeneratorExit` of a workflow the runtime closes,
+                # says more about what went wrong than a cleanup that couldn't finish.
+                if error is None:
+                    raise
+                logger.warning(
+                    "Agent cleanup didn't finish after the workflow's agent code raised %r",
+                    error,
+                    exc_info=True,
+                )
 
     def _teardown(self) -> None:
         # Cancel and drain local async scopes without scheduling new durable work.
@@ -307,7 +342,7 @@ def run_durable(
 
     Use it with `yield from`, as in `result = yield from run_durable(ctx, lambda: agent.run(prompt))`.
     Give the agents the body runs a `DaprWorkflowDurability` capability, and register their
-    activities with `DaprWorkflowDurability.from_agent(agent).register(runtime)` before starting
+    activities with `DaprWorkflowDurability.register_agent(agent, runtime)` before starting
     the runtime. Model requests and tool calls then run as activities, and parallel tool calls
     resume as each activity completes. Asyncio timers, such as `asyncio.sleep`, become durable
     timers on the workflow's clock.

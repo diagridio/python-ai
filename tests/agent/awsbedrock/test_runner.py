@@ -56,6 +56,10 @@ def make_runner(module: str, class_name: str = "DaprWorkflowAgentRunner", **attr
 
 
 def agent_output(module: str, answer_key: str = "final_response") -> dict:
+    if module == "pydantic_ai":
+        from diagrid.agent.pydantic_ai.runner import _workflow_output
+
+        return _workflow_output(ANSWER)
     models = importlib.import_module(f"diagrid.agent.{module}.models")
     output = models.AgentWorkflowOutput(
         **{answer_key: ANSWER}, messages=[], iterations=1, status="completed"
@@ -112,9 +116,11 @@ class AdapterTest(unittest.TestCase):
         )
 
     def test_message_runners(self):
-        for module in ("openai_agents", "adk", "claude_agents"):
+        # The Pydantic AI runner schedules its workflow by the name it registered it under.
+        attrs = {"pydantic_ai": {"_framework": "PydanticAI", "_name": "agent"}}
+        for module in ("openai_agents", "pydantic_ai", "adk", "claude_agents"):
             with self.subTest(module):
-                runner = make_runner(module)
+                runner = make_runner(module, **attrs.get(module, {}))
                 self.assert_round_trip(
                     runner, agent_output(module), awsbedrock_runner.MessagesAdapter
                 )
@@ -253,6 +259,17 @@ class ErrorTest(unittest.TestCase):
                 "Max steps (100) reached",
             ),
         ]
+        # A Pydantic AI run that fails fails its workflow, so its completed output never has an error.
+        cases.append(
+            (
+                "pydantic_ai",
+                awsbedrock_runner.ADAPTERS[
+                    "diagrid.agent.pydantic_ai.runner.DaprWorkflowAgentRunner"
+                ],
+                agent_output("pydantic_ai"),
+                None,
+            )
+        )
         for module in (
             "openai_agents",
             "adk",

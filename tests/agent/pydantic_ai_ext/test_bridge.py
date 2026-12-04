@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -112,3 +113,25 @@ def test_run_durable_refuses_a_running_event_loop() -> None:
             next(generator)
 
     asyncio.run(main())
+
+
+def test_cleanup_failure_does_not_mask_the_agent_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def stubborn() -> None:
+        # Ignores cancellation, so the agent's cleanup can't finish.
+        while True:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                continue
+
+    async def body() -> None:
+        asyncio.get_running_loop().create_task(stubborn())
+        await asyncio.sleep(0)
+        raise ValueError("agent failed")
+
+    context = SimpleNamespace(current_utc_datetime=datetime(2026, 1, 1))
+    with pytest.raises(ValueError, match="agent failed"):
+        list(run_durable(context, body))  # type: ignore[arg-type]
+    assert "Agent cleanup didn't finish" in caplog.text

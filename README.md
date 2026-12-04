@@ -67,6 +67,8 @@ pip install "diagrid[holmesgpt]"
 
 > **Note:** `diagrid[holmesgpt]` is intentionally not part of `diagrid[all]`. HolmesGPT ships strict pins on `fastapi`, `uvicorn`, `cachetools`, `mcp`, and `httpx[socks]` that conflict with the looser constraints used by the other agent extras. Install it in its own environment.
 
+> **Note:** Pydantic AI's OpenAI models need the `openai` 3 SDK, but CrewAI needs `openai` below 3, so `pydantic-ai-slim[openai]` can't be installed next to `diagrid[crewai]` or `diagrid[all]`, which includes it. Give a Pydantic AI agent on OpenAI models an environment of its own, or use another model provider, such as Anthropic or Google.
+
 ## Quickstart
 
 A LangGraph graph whose nodes each run as a durable Dapr Workflow activity, trimmed from [`examples/langgraph/simple_graph.py`](https://github.com/diagridio/python-ai/blob/main/examples/langgraph/simple_graph.py):

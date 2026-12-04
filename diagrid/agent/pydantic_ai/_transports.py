@@ -64,13 +64,6 @@ from pydantic_ai.workspaces import WorkspaceRef
 
 from ._run_context import ContextSnapshot
 
-try:
-    # Dumps a tool's `Json[...]` arguments back to JSON strings, so the activity's revalidation
-    # accepts them. Pydantic AI doesn't export it yet; every other argument dumps the same without it.
-    from pydantic_ai.durable_exec._toolset import dump_json_function_args
-except ImportError:  # pragma: no cover - depends on the installed Pydantic AI
-    dump_json_function_args = None  # type: ignore[assignment]
-
 
 @runtime_checkable
 class _ToolDefinitionResolver(Protocol):
@@ -182,17 +175,13 @@ def function_transport(
     def dump(params: ToolsetCallToolParams) -> _Call:
         tool = params.tool
         assert tool is not None
-        tool_args = (
-            dump_json_function_args(
-                toolset, tool, params.tool_args, by_alias=True, round_trip=True
-            )
-            if dump_json_function_args is not None
-            else params.tool_args
-        )
+        # These transports override `prepare_function_call`, so Pydantic AI's dispatch has already
+        # dumped the arguments whose parameter takes a `Json` value or a secret: a `Json` value as
+        # its JSON string, a secret as its value rather than its mask.
         return _Call(
             name=params.name,
             tool_args=_FUNCTION_TOOL_ARGS.dump_python(
-                tool_args, mode="json", by_alias=True, round_trip=True
+                params.tool_args, mode="json", by_alias=True, round_trip=True
             ),
             context=ContextSnapshot.capture(params.ctx),
             tool_def=tool.tool_def,

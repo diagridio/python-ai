@@ -10,14 +10,12 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
-import pydantic_ai
 import pytest
 from dapr.ext.workflow import DaprWorkflowContext, RetryPolicy, WorkflowRuntime
-from packaging.version import Version
 from pydantic import BaseModel, Json, SecretStr
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import BatchModelRequests
-from pydantic_ai.exceptions import UserError
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
 from pydantic_ai.messages import (
     AgentStreamEvent,
     ModelMessage,
@@ -447,7 +445,56 @@ def test_run_ids_are_unique_per_run_and_stable_across_replays(
     workflows.register(agent)
     workflows.runtime.register_workflow(two_runs)
     instance_id = workflows.schedule(two_runs, instance_id="ids-instance")
-    assert workflows.output(instance_id) == ["ids-instance:ids:0", "ids-instance:ids:1"]
+    # The instance, the agent, when the execution started its first run, and the run's number.
+    assert workflows.output(instance_id) == [
+        "ids-instance:ids:20260101T000000.000000Z:0",
+        "ids-instance:ids:20260101T000000.000000Z:1",
+    ]
+
+
+def tool_returns(result: Any) -> list[str]:
+    return [
+        str(part.content)
+        for message in result.all_messages()
+        for part in message.parts
+        if part.part_kind == "tool-return"
+    ]
+
+
+def test_run_ids_stay_unique_across_continue_as_new(
+    workflows: InMemoryWorkflows,
+) -> None:
+    agent = Agent(
+        call_tools(("run_id", {})),
+        name="generations",
+        capabilities=[DaprWorkflowDurability()],
+    )
+
+    @agent.tool
+    async def run_id(ctx: RunContext[None]) -> str:
+        assert ctx.run_id is not None
+        return ctx.run_id
+
+    def generations(
+        ctx: DaprWorkflowContext, state: dict[str, Any]
+    ) -> Generator[Any, Any, list[str] | None]:
+        result = yield from run_durable(ctx, lambda: agent.run("Hi"))
+        ids = [*state["ids"], *tool_returns(result)]
+        if state["generation"] == 0:
+            # The next generation keeps the instance ID, and its run numbers start again.
+            ctx.continue_as_new({"generation": 1, "ids": ids})
+            return None
+        return ids
+
+    workflows.register(agent)
+    workflows.runtime.register_workflow(generations)
+    instance_id = workflows.schedule(
+        generations, input={"generation": 0, "ids": []}, instance_id="gen-instance"
+    )
+    assert workflows.output(instance_id) == [
+        "gen-instance:generations:20260101T000000.000000Z:0",
+        "gen-instance:generations:20260101T000001.000000Z:0",
+    ]
 
 
 def test_agent_runs_normally_outside_a_workflow() -> None:
@@ -461,6 +508,12 @@ def test_activities_can_be_registered_on_more_than_one_runtime() -> None:
     assert capability is not None
     capability.register(WorkflowRuntime())
     capability.register(WorkflowRuntime())
+
+
+def test_register_agent_needs_the_capability() -> None:
+    agent = Agent(TestModel(), name="plain")
+    with pytest.raises(UserError, match="has no `DaprWorkflowDurability` capability"):
+        DaprWorkflowDurability.register_agent(agent, WorkflowRuntime())
 
 
 def test_register_needs_a_bound_capability() -> None:
@@ -581,13 +634,8 @@ def test_secret_tool_arguments_cross_into_the_activity(
         return "logged in"
 
     run_agent(workflows, agent)
-    # A JSON dump writes a secret as its mask. Pydantic AI dumps tool arguments with their secrets'
-    # values from the release after 2.78.0 (pydantic/pydantic-ai#15809); before, every engine that
-    # sends arguments as JSON sends the mask.
-    if Version(pydantic_ai.__version__) > Version("2.78.0"):
-        assert seen == ["hunter2"]
-    else:
-        assert seen == ["**********"]
+    # A JSON dump writes a secret as its mask; the activity has to get its value.
+    assert seen == ["hunter2"]
 
 
 def test_tool_retry_policy_resolver_sets_a_policy_or_keeps_a_tool_in_the_workflow(
@@ -631,3 +679,144 @@ def test_tool_retry_policy_resolver_sets_a_policy_or_keeps_a_tool_in_the_workflo
         == 2
     )
     assert len(attempts) == 2
+
+
+def test_tool_needing_approval_waits_for_a_dapr_external_event(
+    workflows: InMemoryWorkflows,
+) -> None:
+    agent = Agent(
+        call_tools(("delete_file", {"path": "notes.txt"})),
+        name="approvals",
+        output_type=[str, DeferredToolRequests],
+        capabilities=[DaprWorkflowDurability()],
+    )
+    deleted: list[str] = []
+
+    @agent.tool_plain(requires_approval=True)
+    async def delete_file(path: str) -> str:
+        deleted.append(path)
+        return f"Deleted {path}."
+
+    def approval_workflow(
+        ctx: DaprWorkflowContext, prompt: str
+    ) -> Generator[Any, Any, Any]:
+        result = yield from run_durable(ctx, lambda: agent.run(prompt))
+        requests = result.output
+        assert isinstance(requests, DeferredToolRequests)
+        # The run ended with the call it needs approval for; the workflow waits for a person.
+        decision = yield ctx.wait_for_external_event("approval")
+        approvals = {
+            call.tool_call_id: decision["approved"] for call in requests.approvals
+        }
+        resumed = yield from run_durable(
+            ctx,
+            lambda: agent.run(
+                message_history=result.all_messages(),
+                deferred_tool_results=DeferredToolResults(approvals=approvals),
+            ),
+        )
+        return resumed.output
+
+    workflows.register(agent)
+    workflows.runtime.register_workflow(approval_workflow)
+    instance_id = workflows.schedule(approval_workflow, input="Delete notes.txt")
+    workflows.run_until_idle()
+    assert workflows.instances[instance_id].status == "RUNNING"
+    assert deleted == []
+
+    workflows.raise_event(instance_id, "approval", {"approved": True})
+    assert workflows.output(instance_id) == "done"
+    assert deleted == ["notes.txt"]
+
+
+def test_deferred_tool_call_ends_the_run_without_failing_its_activity(
+    workflows: InMemoryWorkflows,
+) -> None:
+    agent = Agent(
+        call_tools(("start_job", {})),
+        name="deferred",
+        output_type=[str, DeferredToolRequests],
+        capabilities=[
+            DaprWorkflowDurability(
+                tool_retry_policy=RetryPolicy(
+                    first_retry_interval=timedelta(seconds=1), max_number_of_attempts=3
+                )
+            )
+        ],
+    )
+
+    @agent.tool_plain
+    async def start_job() -> str:
+        raise CallDeferred
+
+    result = run_agent(workflows, agent)
+    assert isinstance(result.output, DeferredToolRequests)
+    assert [call.tool_name for call in result.output.calls] == ["start_job"]
+    # `CallDeferred` is agent control flow: the activity completes, and isn't retried.
+    assert (
+        workflows.activity_calls.count("deferred__function_toolset__<agent>.call_tool")
+        == 1
+    )
+
+
+def test_tool_raising_approval_required_ends_the_run_with_an_approval_request(
+    workflows: InMemoryWorkflows,
+) -> None:
+    agent = Agent(
+        call_tools(("transfer", {"amount": 500})),
+        name="approval_required",
+        output_type=[str, DeferredToolRequests],
+        capabilities=[DaprWorkflowDurability()],
+    )
+
+    @agent.tool
+    async def transfer(ctx: RunContext[None], amount: int) -> str:
+        if not ctx.tool_call_approved:
+            raise ApprovalRequired
+        return f"Transferred {amount}."
+
+    result = run_agent(workflows, agent)
+    assert isinstance(result.output, DeferredToolRequests)
+    assert [call.tool_name for call in result.output.approvals] == ["transfer"]
+    assert (
+        workflows.activity_calls.count(
+            "approval_required__function_toolset__<agent>.call_tool"
+        )
+        == 1
+    )
+
+
+def test_model_retry_from_a_tool_is_not_an_activity_failure(
+    workflows: InMemoryWorkflows,
+) -> None:
+    agent = Agent(
+        TestModel(custom_output_text="done"),
+        name="model_retry",
+        capabilities=[
+            DaprWorkflowDurability(
+                tool_retry_policy=RetryPolicy(
+                    first_retry_interval=timedelta(seconds=1), max_number_of_attempts=3
+                )
+            )
+        ],
+    )
+    attempts: list[str] = []
+
+    @agent.tool_plain
+    async def lookup() -> str:
+        attempts.append("called")
+        if len(attempts) == 1:
+            raise ModelRetry("Try again.")
+        return "found"
+
+    assert run_agent(workflows, agent).output == "done"
+    # The model got the retry and called the tool again; Dapr didn't retry the activity.
+    assert attempts == ["called", "called"]
+    assert workflows.activity_calls == [
+        "model_retry__model.request",
+        "model_retry__function_toolset__<agent>.call_tool",
+        "model_retry__model.request",
+        "model_retry__function_toolset__<agent>.call_tool",
+        "model_retry__model.request",
+    ]
+    assert not workflows.timers

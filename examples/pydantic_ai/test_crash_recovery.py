@@ -122,7 +122,7 @@ def main() -> None:
 
     runtime = WorkflowRuntime()
     runtime.register_workflow(crash_recovery_workflow)
-    DaprWorkflowDurability.from_agent(agent).register(runtime)
+    DaprWorkflowDurability.register_agent(agent, runtime)
     # Starting the runtime also picks up any workflow this app had in flight.
     runtime.start()
     try:

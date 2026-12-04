@@ -24,7 +24,11 @@ from pydantic_ai import Agent, RunContext
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from diagrid.agent.pydantic_ai import DaprWorkflowDurability, run_durable
+from diagrid.agent.pydantic_ai import (
+    DaprWorkflowAgentRunner,
+    DaprWorkflowDurability,
+    run_durable,
+)
 
 
 def _calls_in_turn(*calls: tuple[str, dict]) -> FunctionModel:
@@ -50,9 +54,7 @@ def _run_in_workflow(agent: Agent, prompt: str, *, timeout: int = 120) -> Any:
     agent_workflow.__name__ = f"{agent.name}_workflow"
     runtime = WorkflowRuntime()
     runtime.register_workflow(agent_workflow)
-    durability = DaprWorkflowDurability.from_agent(agent)
-    assert durability is not None
-    durability.register(runtime)
+    DaprWorkflowDurability.register_agent(agent, runtime)
     runtime.start()
     try:
         client = DaprWorkflowClient()
@@ -143,6 +145,36 @@ def test_pydantic_ai_activity_retry() -> None:
     ]
 
 
+@pytest.mark.integration
+def test_pydantic_ai_runner_lifecycle() -> None:
+    """`DaprWorkflowAgentRunner`, the Catalyst layer, runs a durable agent on the sidecar."""
+    executed: list[str] = []
+    agent = Agent(
+        _calls_in_turn(("get_weather", {"city": "Paris"})),
+        name=f"e2e-pydantic-runner-{uuid.uuid4().hex[:6]}",
+        capabilities=[DaprWorkflowDurability()],
+    )
+
+    @agent.tool_plain
+    async def get_weather(city: str) -> str:
+        """Get the current weather for a city."""
+        executed.append(city)
+        return f"The weather in {city} is cloudy"
+
+    runner = DaprWorkflowAgentRunner(agent)
+    try:
+        runner.start()
+        result = runner.run_sync(
+            "What is the weather in Paris?",
+            session_id=f"e2e-pydantic-{uuid.uuid4().hex[:8]}",
+            timeout=120,
+        )
+        assert result == "all steps done"
+        assert executed == ["Paris"]
+    finally:
+        runner.shutdown()
+
+
 @pytest.mark.ollama
 @pytest.mark.integration
 def test_pydantic_ai_ollama_lifecycle(ollama_model: str) -> None:
@@ -152,7 +184,7 @@ def test_pydantic_ai_ollama_lifecycle(ollama_model: str) -> None:
     except ImportError:
         pytest.skip(
             "Pydantic AI's OpenAI model needs openai 3, which this environment holds back: "
-            "dapr-agents and crewai cap openai below 3."
+            "crewai caps openai below 3."
         )
 
     agent = Agent(

@@ -109,7 +109,7 @@ def main() -> None:
 
     runtime = WorkflowRuntime()
     runtime.register_workflow(retry_workflow)
-    DaprWorkflowDurability.from_agent(agent).register(runtime)
+    DaprWorkflowDurability.register_agent(agent, runtime)
     runtime.start()
     try:
         client = DaprWorkflowClient()
