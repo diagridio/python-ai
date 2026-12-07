@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+import os
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -38,6 +39,15 @@ except ImportError:  # pragma: no cover - older diagrid-core
 
 
 logger = logging.getLogger(__name__)
+
+# The environment variable that sets whether this process executes workflows.
+# Its values are documented on ``BaseWorkflowRunner``.
+WORKER_ENV = "AGENT_WORKER"
+
+
+def _is_worker_from_env() -> bool:
+    return os.environ.get(WORKER_ENV, "").strip().lower() not in ("false", "0")
+
 
 # The distribution that carries each framework, keyed by the lower-cased
 # framework label. First installed match wins. Used only for the
@@ -81,6 +91,25 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     runtime down gracefully on SIGINT/SIGTERM (e.g. Kubernetes pod
     termination), matching the dapr-agents behavior.
 
+    Environment variables:
+        ``AGENT_WORKER``: whether this process executes workflows. Read once,
+        when the runner is constructed.
+
+        - Unset, or any value other than ``false`` or ``0``: ``start()``
+          starts the workflow runtime, which connects to Dapr and executes
+          the runner's workflow and activities, and creates the workflow
+          client. This is the default.
+        - ``false`` or ``0`` (case-insensitive, surrounding spaces ignored):
+          ``start()`` creates only the workflow client. The process starts
+          workflows and reads their state, and a worker in another process
+          of the same App ID executes them. A workflow started with no
+          worker connected waits until one connects.
+
+        Use ``false`` to split one agent into a front end that serves
+        requests and separate workers that execute runs. Both must run the
+        same agent code, because the front end schedules the workflow by
+        the name the runner registers.
+
     Subclasses must implement:
         - ``_setup_telemetry(app)`` — framework-specific OTEL setup
         - ``_build_serve_workflow_input(request)`` — map HTTP request to
@@ -116,6 +145,10 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         self._port = port
         self._max_iterations = max_iterations
         self._state_store = state_store
+        self._worker = _is_worker_from_env()
+        # Subclasses register their workflow and activities on the runtime
+        # whether or not this process is a worker: registering opens no
+        # connection, and it sets the workflow name the client schedules by.
         self._workflow_runtime = WorkflowRuntime(host=host, port=port)
         self._workflow_client: Optional[DaprWorkflowClient] = None
         self._started = False
@@ -145,25 +178,35 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     # Shared lifecycle
     # ------------------------------------------------------------------
 
+    @property
+    def is_worker(self) -> bool:
+        """Whether this process executes workflows: false only for ``AGENT_WORKER=false`` or ``0``."""
+        return self._worker
+
     def start(self) -> None:
-        """Start the workflow runtime.
+        """Create the workflow client and, in a worker, start the workflow runtime.
 
         Must be called before running any workflows.
         """
         if self._started:
             return
 
-        self._workflow_runtime.start()
+        if self._worker:
+            self._workflow_runtime.start()
         self._workflow_client = DaprWorkflowClient(host=self._host, port=self._port)
         self._started = True
-        logger.info("Dapr Workflow runtime started")
+        logger.info(
+            "Dapr Workflow %s started",
+            "runtime" if self._worker else "client (not a worker)",
+        )
 
     def shutdown(self) -> None:
         """Shutdown the workflow runtime and clean up resources."""
         if not self._started:
             return
 
-        self._workflow_runtime.shutdown()
+        if self._worker:
+            self._workflow_runtime.shutdown()
         if self._state_store is not None:
             self._state_store.close()
         self._started = False
