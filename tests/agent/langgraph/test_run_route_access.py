@@ -8,7 +8,7 @@ that takes a workflow id before the run is looked up.
 """
 
 import unittest
-from typing import Any, List, Tuple
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -33,6 +33,23 @@ class TestRunRouteAccess(_RunnerTestCase):
 
     def test_the_resume_route_is_off_by_default(self):
         http, runner = self._client(enable_resume_route=False)
+        response = http.post("/agent/run/wf-1/resume", json={"resume": "yes"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "Not Found")
+        runner._workflow_client.get_workflow_state.assert_not_called()
+
+    def test_the_resume_route_is_off_when_serve_is_not_given_the_flag(self):
+        runner = _chat_graph(name="route-access-default")
+        runner._started = True
+        runner._workflow_client = mock.Mock()
+        captured: Dict[str, Any] = {}
+        with (
+            mock.patch("uvicorn.run", lambda app, **kw: captured.update(app=app)),
+            mock.patch.object(runner, "_setup_telemetry"),
+            mock.patch.object(runner, "_setup_serve_defaults"),
+        ):
+            runner.serve()
+        http = TestClient(captured["app"])
         response = http.post("/agent/run/wf-1/resume", json={"resume": "yes"})
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "Not Found")
