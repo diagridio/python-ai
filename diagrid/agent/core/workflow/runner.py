@@ -874,8 +874,8 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     ) -> AsyncIterator[Tuple[str, Any]]:
         """Yield ``(event_name, data)`` pairs for a run. Opt-in per runner.
 
-        The last pair is ``workflow_completed`` or ``workflow_failed`` with the
-        run's terminal event as data. Framing as SSE is done by ``serve()``.
+        The last pair is ``workflow_completed``, ``workflow_failed`` or
+        ``workflow_interrupted`` with the run's terminal event as data. Framing as SSE is done by ``serve()``.
 
         ``on_result`` is how a run gets published: the runner calls it once
         with the same result a plain ``POST /agent/run`` would return (see
