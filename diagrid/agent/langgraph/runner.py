@@ -27,7 +27,7 @@ from langgraph.types import Command
 
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
-from diagrid.agent.core.workflow.runner import fold_run_event
+from diagrid.agent.core.workflow.runner import RunAuthorizer, fold_run_event
 from diagrid.agent.core.workflow.stream import (
     InProcessTransport,
     StreamSinkRegistry,
@@ -1244,6 +1244,8 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         pubsub_name: Optional[str] = None,
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
+        authorize: Optional[RunAuthorizer] = None,
+        enable_resume_route: bool = False,
     ) -> None:
         """Start an HTTP server exposing ``/agent/run``.
 
@@ -1253,20 +1255,26 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         has the details. With a state store the stream carries every node
         whichever replica ran it, and ``GET /agent/run/{workflow_id}/stream``
         reconnects to it (``Last-Event-ID``); without one, streaming works on a
-        single replica only. ``POST /agent/run/{workflow_id}/resume`` resumes a
-        run paused by ``interrupt()``. A client that disconnects ends the
+        single replica only. With ``enable_resume_route=True``,
+        ``POST /agent/run/{workflow_id}/resume`` resumes a run paused by
+        ``interrupt()``; it is off by default, as it lets anyone who knows a
+        run's id answer its interrupt. A client that disconnects ends the
         stream, not the workflow, and with ``publish_topic`` set the result is
         still published when the run ends.
 
         ``input_mapper`` maps the request dict to the graph's input.
+        ``authorize(request, workflow_id)`` guards every route that names a
+        run (see the base runner's ``serve``).
         """
         self._input_mapper = input_mapper
+        self._enable_resume_route = enable_resume_route
         super().serve(
             port=port,
             host=host,
             pubsub_name=pubsub_name,
             subscribe_topic=subscribe_topic,
             publish_topic=publish_topic,
+            authorize=authorize,
         )
 
     def _setup_telemetry(self) -> None:
@@ -1361,7 +1369,8 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
     def _add_routes(self, app: Any) -> None:
         """Reconnect to a run's stream; resume a run paused by ``interrupt()``."""
         add_reconnect_route(app, self)
-        add_resume_route(app, self)
+        if getattr(self, "_enable_resume_route", False):
+            add_resume_route(app, self)
 
     def _request_to_input(
         self,

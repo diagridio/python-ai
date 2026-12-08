@@ -224,6 +224,7 @@ def add_resume_route(app: Any, runner: Any) -> None:
 
     @app.post("/agent/run/{workflow_id}/resume")
     async def resume_run(workflow_id: str, request: Request) -> Any:
+        await runner._authorize_run(request, workflow_id)
         try:
             body = await request.json()
         except ValueError:

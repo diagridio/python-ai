@@ -234,6 +234,7 @@ def add_reconnect_route(app: Any, runner: Any) -> None:
 
     @app.get("/agent/run/{workflow_id}/stream")
     async def stream_run(workflow_id: str, request: Request) -> Any:
+        await runner._authorize_run(request, workflow_id)
         try:
             modes = _stream_modes(request.query_params, runner._DEFAULT_STREAM_MODES)
         except ValueError as e:

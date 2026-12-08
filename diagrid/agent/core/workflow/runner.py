@@ -4,13 +4,14 @@
 """Base workflow runner - shared logic for all framework runners."""
 
 import asyncio
+import inspect
 import json
 import logging
 import uuid
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 from importlib import metadata
-from typing import Any, AsyncIterator, Callable, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Tuple, Union
 
 from dapr.ext.workflow import DaprWorkflowClient, WorkflowRuntime, WorkflowStatus
 from dapr_agents.utils.signal.mixin import SignalMixin
@@ -33,6 +34,10 @@ except ImportError:  # pragma: no cover - older diagrid-core
 
 
 logger = logging.getLogger(__name__)
+
+#: ``authorize(request, workflow_id)`` for ``serve()``: whether the HTTP
+#: request (a Starlette ``Request``) may read or act on that run.
+RunAuthorizer = Callable[[Any, str], Union[bool, Awaitable[bool]]]
 
 # The distribution that carries each framework, keyed by the lower-cased
 # framework label. First installed match wins. Used only for the
@@ -633,6 +638,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         pubsub_name: Optional[str] = None,
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
+        authorize: Optional[RunAuthorizer] = None,
     ) -> None:
         """Start an HTTP server exposing /agent/run endpoints.
 
@@ -661,9 +667,15 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 communication (e.g. ``"agent-pubsub"``).
             subscribe_topic: Topic to subscribe to for incoming tasks.
             publish_topic: Topic to publish results to after completion.
+            authorize: Called as ``authorize(request, workflow_id)`` (sync or
+                async) before every route that names a run, ``GET
+                /agent/run/{workflow_id}`` and a runner's own run routes; a
+                falsy result answers ``403``. The runner has no notion of who
+                started a run, so without it those routes answer anyone who
+                knows a run's id.
         """
         try:
-            from fastapi import FastAPI, HTTPException
+            from fastapi import FastAPI, HTTPException, Request
             import uvicorn
         except ImportError:
             raise ImportError(
@@ -672,6 +684,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             )
 
         app = FastAPI(lifespan=self._serve_lifespan)
+        self._run_authorizer = authorize
 
         self._setup_telemetry()
         self._setup_serve_defaults()
@@ -713,7 +726,8 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             return await _run_and_collect(request)
 
         @app.get("/agent/run/{workflow_id}")
-        async def get_status(workflow_id: str) -> dict:  # type: ignore[type-arg]
+        async def get_status(workflow_id: str, request: Request) -> dict:  # type: ignore[type-arg]
+            await self._authorize_run(request, workflow_id)
             # Off the loop: the state lookup is a blocking gRPC call.
             status = await asyncio.to_thread(self.get_workflow_status, workflow_id)
             if status is None:
@@ -772,8 +786,26 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     _supports_serve_stream = False
 
     def _add_routes(self, app: Any) -> None:
-        """Register a runner's own routes on the ``serve()`` app. Default: none."""
+        """Register a runner's own routes on the ``serve()`` app. Default: none.
+
+        A route that names a run calls :meth:`_authorize_run` first.
+        """
         return None
+
+    _run_authorizer: Optional[RunAuthorizer] = None
+
+    async def _authorize_run(self, request: Any, workflow_id: str) -> None:
+        """Raise ``403`` unless ``serve(authorize=...)`` lets ``request`` at the run."""
+        authorize = self._run_authorizer
+        if authorize is None:
+            return
+        allowed = authorize(request, workflow_id)
+        if inspect.isawaitable(allowed):
+            allowed = await allowed
+        if not allowed:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=403, detail="Forbidden")
 
     def _validate_run_request(self, request: dict) -> None:  # type: ignore[type-arg]
         """Raise ``ValueError`` if a ``POST /agent/run`` (any kind) is invalid.

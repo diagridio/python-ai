@@ -41,7 +41,11 @@ def parse_sse(text: str) -> List[Tuple[str, Any]]:
 
 
 def serve_app(runner: DaprWorkflowGraphRunner, **serve_kwargs: Any) -> Any:
-    """The FastAPI app ``runner.serve()`` builds, without starting a server."""
+    """The FastAPI app ``runner.serve()`` builds, without starting a server.
+
+    The resume route is on unless the test says otherwise.
+    """
+    serve_kwargs.setdefault("enable_resume_route", True)
     captured: Dict[str, Any] = {}
     with (
         mock.patch("uvicorn.run", lambda app, **kw: captured.update(app=app)),

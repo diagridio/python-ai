@@ -423,11 +423,23 @@ at the end of the run, something in front of the app is buffering.
 **Put the endpoints behind the app's own authentication.** `GET
 /agent/run/{workflow_id}`, `GET /agent/run/{workflow_id}/stream` and `POST
 /agent/run/{workflow_id}/resume` answer anyone who knows a run's id, with the
-run's output, its stream and the power to resume it; the runner does not check
+run's output, its stream and the power to resume it; the runner does not know
 who started a run. Workflow ids end in a random UUID, so they cannot be
-guessed, but they travel in responses and logs: deploy the app behind the
-authentication (and, where runs belong to users, the per-user checks) your
-API gateway or app already applies, as you would for `POST /agent/run`.
+guessed, but they travel in responses and logs. So the resume route is off
+unless `serve(enable_resume_route=True)` turns it on, and
+`serve(authorize=...)` takes a function `authorize(request, workflow_id)`
+(sync or async) that the three routes call before they look the run up; a
+falsy result is a `403`. Use it for the per-user checks where runs belong to
+users, and deploy the app behind the authentication your API gateway or app
+already applies, as you would for `POST /agent/run`.
+
+```python
+def authorize(request, workflow_id):
+    # runs_owned_by: your own lookup of the runs a user started
+    return workflow_id in runs_owned_by(request.headers["x-user"])
+
+runner.serve(port=5001, authorize=authorize, enable_resume_route=True)
+```
 
 ### Interrupts
 
@@ -446,7 +458,8 @@ needed for this.
   memory, so the app may restart or scale meanwhile. The other nodes of the
   step keep their results. `GET /agent/run/{workflow_id}` shows
   `interrupted: true` and the `interrupts` while it waits.
-- Resume it with `POST /agent/run/{workflow_id}/resume` and the body
+- Resume it with `POST /agent/run/{workflow_id}/resume` (on with
+  `serve(enable_resume_route=True)`, see above) and the body
   `{"resume": <value>}` (add `"stream": true`, and `stream_mode` if you like,
   for SSE; without it the response is the run's result, as a plain `POST`
   returns it). A resumed run keeps the stream modes it was started with: a
