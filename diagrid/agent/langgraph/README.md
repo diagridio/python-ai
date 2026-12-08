@@ -97,7 +97,7 @@ these routes:
 |---|---|
 | `POST /agent/run` | Run the graph and return its result |
 | `GET /agent/run/{workflow_id}` | Status of a run |
-| `GET /`, `GET /healthz` | Health checks: return `200 {"status": "ok"}` once startup has finished |
+| `GET /`, `GET /healthz` | Health checks: return `200 {"status": "ok"}` once startup has finished, and `503` after the runner shuts down |
 
 Point your platform's health probe at `GET /` or `GET /healthz`.
 

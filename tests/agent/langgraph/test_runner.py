@@ -466,7 +466,10 @@ class TestServeRoutes(_RunnerTestCase):
         graph.add_node("node", lambda state: {"value": 1})
         graph.add_edge(START, "node")
         graph.add_edge("node", END)
-        runner = DaprWorkflowGraphRunner(graph=graph.compile(), name="serve-routes")
+        # Pin worker mode: the runner reads AGENT_WORKER at construction, and
+        # only a worker starts the workflow runtime.
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": "true"}):
+            runner = DaprWorkflowGraphRunner(graph=graph.compile(), name="serve-routes")
         runner._workflow_runtime = mock.MagicMock()
 
         async def fake_serve_run(request: dict, session_id: str) -> Any:
@@ -502,6 +505,16 @@ class TestServeRoutes(_RunnerTestCase):
                 resp = client.get(path)
                 self.assertEqual(resp.status_code, 200, path)
                 self.assertEqual(resp.json(), {"status": "ok"})
+
+    def test_health_routes_return_503_after_shutdown(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self._serve_app()) as client:
+            self.runner.shutdown()
+            for path in ("/", "/healthz"):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 503, path)
+                self.assertEqual(resp.json(), {"detail": "not ready"})
 
     def test_agent_run_routes_unchanged(self):
         from fastapi.testclient import TestClient
