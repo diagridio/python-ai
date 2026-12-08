@@ -113,7 +113,11 @@ class DaprStateStore:
     ) -> bool:
         """Save ``value`` only if the key still has ``etag`` (first-write wins).
 
-        ``etag`` ``None`` saves only a key that does not exist yet. Returns
+        ``etag`` ``None`` asks to save only a key that does not exist yet, but
+        Dapr leaves first-write without an etag to each state store: one that
+        treats it as an unconditional write lets two concurrent first saves
+        of a key both return ``True``. Once the key exists, every save carries
+        its etag, which the stores that support etags enforce. Returns
         ``False`` when another write got there first (the sidecar answers
         ``ABORTED``); any other error propagates.
         """

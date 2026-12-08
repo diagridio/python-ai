@@ -46,6 +46,10 @@ class DaprMemoryCheckpointer:
     thread's last save (``None``: never; the state store must support TTLs).
     The index is written with an etag (first-write concurrency) where the store
     supports it, so concurrent runs on one thread lose none of its entries.
+    The thread's first index write has no etag to check: on a store that
+    treats a first-write save without an etag as an unconditional write, two
+    runs that start a new thread at the same moment can each write it, and
+    the later write drops the other's first entry.
 
     :class:`~diagrid.agent.langgraph.DaprWorkflowGraphRunner` uses one on the
     app's state store by default, so ``thread_id`` carries a conversation from
