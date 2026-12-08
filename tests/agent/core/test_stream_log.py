@@ -116,6 +116,35 @@ class TestWriter(unittest.TestCase):
         chunk = LogReader(store, _config(), "wf:1").read([UnitWant(0, "research#0")])[0]
         self.assertEqual(_datas(chunk), ["research#0-0", "research#0-1"])
 
+    def test_a_failed_write_leaves_full_flushes_to_the_timer(self):
+        store = FakeLogStore()
+        writer = _writer(store, flush_max_chunks=1)
+        store.fail_saves = 10_000  # the store is down
+        for seq in range(50):
+            writer.put(_event("research#0", seq))
+        # one failing write, not one per chunk on the node's thread
+        self.assertEqual(writer.write_failures, 1)
+        store.fail_saves = 0
+        writer.finish(done=True)
+        chunk = LogReader(store, _config(), "wf:1").read([UnitWant(0, "research#0")])[0]
+        self.assertEqual(len(chunk.events), 50)
+
+    def test_the_timer_retries_a_failed_write_after_the_backoff(self):
+        store = FakeLogStore()
+        writer = _writer(store, flush_max_chunks=1, flush_interval_s=0.01)
+        store.fail_saves = 1
+        writer.put(_event("research#0", 0))  # fails, backs off
+        writer.put(_event("research#0", 1))  # left to the timer
+        self.assertEqual(writer.write_failures, 1)
+        deadline = time.monotonic() + 2
+        while writer._retry_at:  # reset once the timer's write landed
+            self.assertLess(time.monotonic(), deadline, "the timer never retried")
+            time.sleep(0.01)
+        writer.put(_event("research#0", 2))  # the write worked: flushed at once
+        head = store.get(head_key("lgstream", "wf:1", 0, "research#0"))
+        self.assertEqual(head["events"], 3)
+        writer.finish(done=True)
+
     def test_a_transient_error_at_the_last_flush_is_retried(self):
         store = FakeLogStore()
         writer = _writer(store, final_flush_backoff_s=0.001)

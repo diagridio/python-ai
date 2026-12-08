@@ -74,6 +74,10 @@ class StateLogStreamConfig:
     #: with a backoff that doubles from ``final_flush_backoff_s``.
     final_flush_attempts: int = 4
     final_flush_backoff_s: float = 0.05
+    #: After a failed write a full buffer is not flushed on the node's thread
+    #: until a backoff has passed; the timer retries instead. The backoff
+    #: doubles from ``flush_interval_s`` up to this many seconds.
+    flush_retry_max_s: float = 5.0
 
 
 class LogStore(Protocol):
@@ -201,9 +205,11 @@ class LogWriter:
     Flushes every ``flush_interval_s``, every ``flush_max_chunks`` chunks and
     on :meth:`finish`, which writes synchronously, so the unit is complete
     before the activity returns. A failed write is logged and counted, and
-    the chunks are tried again with the next flush; the last flush, which
-    nothing follows, is tried again with backoff (``final_flush_attempts``).
-    A write never fails the node.
+    the chunks are tried again by the timer once a backoff has passed (a full
+    buffer does not make the node's thread pay for a write the store is
+    likely to refuse again); the last flush, which nothing follows, is tried
+    again with backoff (``final_flush_attempts``). A write never fails the
+    node.
     """
 
     def __init__(
@@ -231,6 +237,9 @@ class LogWriter:
         self._events = 0
         self._blocked: Optional[bool] = None
         self._finished = False
+        #: ``time.monotonic()`` before which a full buffer is left to the timer
+        self._retry_at = 0.0
+        self._failure_streak = 0
         self.write_failures = 0
         self.dropped = 0
 
@@ -245,14 +254,18 @@ class LogWriter:
                 self._note_dropped()
                 return
             self._pending.append(wire)
-            full = len(self._pending) >= self._config.flush_max_chunks
-            if not full and self._timer is None:
-                self._timer = threading.Timer(
-                    self._config.flush_interval_s, self._timed_flush
-                )
+            now = time.monotonic()
+            # after a failed write the timer retries, not the node's thread
+            flush_now = (
+                len(self._pending) >= self._config.flush_max_chunks
+                and now >= self._retry_at
+            )
+            if not flush_now and self._timer is None:
+                delay = max(self._config.flush_interval_s, self._retry_at - now)
+                self._timer = threading.Timer(delay, self._timed_flush)
                 self._timer.daemon = True
                 self._timer.start()
-        if full:
+        if flush_now:
             self._flush(done=False)
 
     def finish(self, *, done: bool) -> None:
@@ -337,6 +350,7 @@ class LogWriter:
                     self._store.save_bulk(items)
             except Exception as e:  # never fail the node over its stream
                 self.write_failures += 1
+                self._back_off()
                 logger.warning(
                     "Stream log write for %s (%s) failed (%s: %s); retrying with "
                     "the next batch",
@@ -350,7 +364,19 @@ class LogWriter:
             self._events += len(batch)
             with self._buffer_lock:
                 del self._pending[: len(batch)]
+                self._failure_streak = 0
+                self._retry_at = 0.0
             return True
+
+    def _back_off(self) -> None:
+        """Leave the next flushes to the timer for a backoff that doubles."""
+        with self._buffer_lock:
+            self._failure_streak += 1
+            delay = min(
+                self._config.flush_interval_s * 2 ** min(self._failure_streak - 1, 30),
+                max(self._config.flush_retry_max_s, self._config.flush_interval_s),
+            )
+            self._retry_at = time.monotonic() + delay
 
     def _is_blocked(self) -> bool:
         """Whether an attempt that already finished owns the unit.
