@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diagrid"
-version = "0.5.4"
+version = "0.5.5"
 description = "Durable execution for AI agents: LangGraph, CrewAI, Pydantic AI, OpenAI Agents SDK, Google ADK, Strands and more, on Dapr Workflow"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
@@ -123,6 +123,13 @@ smolagents = [
     "smolagents>=1.26.0",
     "diagrid[agent-core]",
 ]
+# Runtime deps of ``diagrid.agent.awsbedrock``, which serves the runner of any
+# framework extra on Amazon Bedrock AgentCore Runtime. boto3 reads the secret
+# named by AGENT_SECRET_ARN. Install it beside the agent's framework extra.
+awsbedrock = [
+    "boto3>=1.43.0",
+    "diagrid[agent-core]",
+]
 # Runtime deps of ``diagrid.identity``, kept out of the base dependency list
 # so a plain ``pip install diagrid`` stays lean. Nothing in the base deps
 # pulls starlette, so without this extra ``asgi.py`` does not import at all.
@@ -149,7 +156,7 @@ holmesgpt = [
     "diagrid[agent-core,identity]",
 ]
 all = [
-    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,identity]",
+    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,awsbedrock,identity]",
 ]
 
 [dependency-groups]
