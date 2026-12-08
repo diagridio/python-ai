@@ -45,6 +45,10 @@ class DiscoveredComponents:
     """The ``state`` type component workflows keep their state in (the actor
     state store): every workflow app has one."""
 
+    workflow_store_ttl: bool = False
+    """Whether the workflow state store reports the ``TTL`` capability, so
+    keys written with ``ttlInSeconds`` expire."""
+
     runtime_conf: dict[str, str] = field(default_factory=dict)
     """Config loaded from ``agent-runtime`` statestore key ``agent_runtime``."""
 
@@ -58,6 +62,7 @@ def discover_components() -> DiscoveredComponents:
     - ``pubsub`` type + name ``agent-pubsub`` -> ``pubsub_name``
     - ``state`` type + name ``agent-registry`` -> ``registry_store_name``
     - ``state`` type with the ``ACTOR`` capability -> ``workflow_store_name``
+      (and ``workflow_store_ttl`` when it also has ``TTL``)
     - ``state`` type + name ``agent-runtime`` -> loads ``agent_runtime`` key into ``runtime_conf``
 
     Returns ``DiscoveredComponents()`` with empty defaults on sidecar error.
@@ -89,6 +94,7 @@ def discover_components() -> DiscoveredComponents:
                 capabilities = getattr(component, "capabilities", None) or ()
                 if "state" in ctype and "ACTOR" in capabilities:
                     result.workflow_store_name = cname
+                    result.workflow_store_ttl = "TTL" in capabilities
 
                 if "state" in ctype and cname == "agent-registry":
                     result.registry_store_name = cname

@@ -57,14 +57,14 @@ class TestTransportChoice(_RunnerTestCase):
 
     def test_the_workflow_state_store_is_enough(self):
         # every workflow app has one: no component, variable or argument to add
-        with _discovered(workflow_store_name="agent-workflow"):
+        with _discovered(workflow_store_name="agent-workflow", workflow_store_ttl=True):
             runner = DaprWorkflowGraphRunner(graph=_golden_graph(), name="t-wf")
         self.assertIsInstance(runner.stream_transport, StateLogTransport)
         self.assertEqual(runner.stream_transport.store_name, "agent-workflow")
 
     def test_the_workflow_state_store_keeps_threads_too(self):
         # the default Catalyst app: continuation needs no setup either
-        with _discovered(workflow_store_name="agent-workflow"):
+        with _discovered(workflow_store_name="agent-workflow", workflow_store_ttl=True):
             runner = DaprWorkflowGraphRunner(graph=_golden_graph(), name="t-wf-th")
         store = runner._thread_store
         self.assertIsNotNone(store)
@@ -73,9 +73,24 @@ class TestTransportChoice(_RunnerTestCase):
             "agent-workflow",
         )
 
+    def test_a_workflow_store_without_ttl_is_not_used(self):
+        # its keys would never expire: no stream log, no thread state there
+        with _discovered(workflow_store_name="agent-workflow"):
+            with self.assertLogs(
+                "diagrid.agent.core.workflow.runner", "WARNING"
+            ) as logs:
+                runner = DaprWorkflowGraphRunner(
+                    graph=_golden_graph(), name="t-wf-nottl"
+                )
+        self.assertIsInstance(runner.stream_transport, InProcessTransport)
+        self.assertIsNone(runner._thread_store)
+        self.assertIn("does not report TTL support", logs.output[0])
+
     def test_the_app_memory_store_keeps_threads_before_the_workflow_store(self):
         with _discovered(
-            memory_store_name="agent-memory", workflow_store_name="agent-workflow"
+            memory_store_name="agent-memory",
+            workflow_store_name="agent-workflow",
+            workflow_store_ttl=True,
         ):
             runner = DaprWorkflowGraphRunner(graph=_golden_graph(), name="t-mem-th")
         self.assertEqual(

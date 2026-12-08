@@ -84,7 +84,8 @@ holds `||`, which Dapr reserves in keys, is a `422`). Each run
 starts from the state the thread's last run ended with and applies its input
 to it through the channels' reducers, as LangGraph does with a checkpointer.
 The state is kept in the app's Dapr state store (`agent-memory`, which a
-Catalyst app has, else the store the workflows use), keyed by thread; a
+Catalyst app has, else the store the workflows use when it reports the `TTL`
+capability), keyed by thread; a
 thread keeps its last two checkpoints, which expire 30 days after its last
 run (`DaprMemoryCheckpointer(ttl_s=..., keep_checkpoints=...)`; it keeps at
 least two, so a run never loses the one it is loading to a concurrent save).
@@ -359,8 +360,13 @@ not pick one:
   node's chunks whichever replica ran it, a client can reconnect to any
   replica, and a slow client lags instead of losing chunks. The runner uses
   the app's `agent-memory` state store if it has one, else the state store the
-  workflows themselves use; every workflow app has that one, so on Catalyst
-  there is nothing to add: no component, no variable, no argument. Keys look
+  workflows themselves use, provided the sidecar's metadata lists the `TTL`
+  capability for it (the log relies on `ttlInSeconds` to expire). Every
+  workflow app has that store, so there is usually nothing to add: no
+  component, no variable, no argument. A workflow store without `TTL` is not
+  used: the runner logs a warning and streams in process; add an
+  `agent-memory` store to get the log back. The log then shares that store
+  with the workflows' own state. Keys look
   like `lgstream:<workflow id>:<step>:<task>:...` with `:` between path-escaped
   parts, batches expire after an hour and their index after a day. Chunks
   arrive about 150 to 250 ms later than in process, in small bursts. A failed

@@ -297,16 +297,36 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             runtime_conf=discovered.runtime_conf or None,
         )
 
-        #: The state store workflows keep their state in, if discovery saw one.
-        self._workflow_store_name: Optional[str] = getattr(
-            discovered, "workflow_store_name", None
-        )
-
         # Auto-configure state store from discovery if not explicitly provided
         if self._state_store is None and discovered.memory_store_name:
             from diagrid.agent.core.state import DaprStateStore
 
             self._state_store = DaprStateStore(store_name=discovered.memory_store_name)
+
+        #: The state store workflows keep their state in, if discovery saw one
+        #: that expires keys: a runner without a store of its own falls back
+        #: to it for data that relies on ``ttlInSeconds`` to go away.
+        self._workflow_store_name: Optional[str] = self._ttl_workflow_store(discovered)
+
+    def _ttl_workflow_store(self, discovered: Any) -> Optional[str]:
+        """The workflow state store, if it reports ``TTL``; logs the choice."""
+        name: Optional[str] = getattr(discovered, "workflow_store_name", None)
+        if not name or self._state_store is not None:
+            return name if getattr(discovered, "workflow_store_ttl", False) else None
+        if not getattr(discovered, "workflow_store_ttl", False):
+            logger.warning(
+                "The workflow state store %r does not report TTL support, so "
+                "it is not used for data that must expire (stream logs, thread "
+                "state); add a state store named 'agent-memory' for them",
+                name,
+            )
+            return None
+        logger.info(
+            "No 'agent-memory' state store: stream logs and thread state are "
+            "kept in the workflow state store %r",
+            name,
+        )
+        return name
 
     @property
     def workflow_name(self) -> str:
