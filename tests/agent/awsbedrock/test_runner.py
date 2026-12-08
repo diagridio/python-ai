@@ -140,7 +140,15 @@ class AdapterTest(unittest.TestCase):
         )
 
     def test_langgraph_and_deepagents(self):
-        graph = dict(_graph_config=EmptyConfig(), _max_steps=10, _name="graph")
+        graph = dict(
+            _graph=SimpleNamespace(config=None),
+            _graph_config=EmptyConfig(),
+            _max_steps=10,
+            _max_steps_given=False,
+            _continue_threads=False,
+            _thread_store=None,
+            _name="graph",
+        )
         contents = {
             "text": ANSWER,
             "content blocks": [{"type": "text", "text": "Day 1: "}, "the Colosseum"],
