@@ -92,9 +92,13 @@ def test_unbound_reads_at_send_time_on_its_own_thread():
 
 def test_bound_carries_its_session_to_another_thread():
     auth = DiagridIdentityAuth(SESSION)
-    set_current_token("tok")
     result = {}
-    thread = threading.Thread(target=lambda: result.update(_sent(auth)))
+
+    def send():
+        set_current_token("tok")
+        result.update(_sent(auth))
+
+    thread = threading.Thread(target=send)
     thread.start()
     thread.join()
     assert result == SESSION_SENT
@@ -127,6 +131,7 @@ def test_factory_takes_only_an_identity_auth():
         ({"DAPR_HTTP_PORT": "3600"}, "http://127.0.0.1:3600/x", True),
         ({"DAPR_HTTP_ENDPOINT": "https://sc.example"}, "https://sc.example/x", True),
         ({"DAPR_HTTP_ENDPOINT": "https://sc.example"}, SIDECAR + "/x", False),
+        ({"DAPR_HTTP_ENDPOINT": "127.0.0.1:3500"}, SIDECAR + "/x", False),
     ],
 )
 def test_credentials_only_to_the_sidecar(monkeypatch, env, url, sent):

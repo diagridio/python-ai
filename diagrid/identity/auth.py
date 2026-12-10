@@ -35,12 +35,18 @@ __all__ = [
 
 
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
-    """Whether *url* has the sidecar's origin; loopback names count as one host."""
+    """Whether *url* has the sidecar's origin; loopback names count as one host.
+
+    False when either URL cannot give an origin, such as a scheme-less endpoint.
+    """
     if not sidecar_url:
         host = os.environ.get("DAPR_RUNTIME_HOST") or "127.0.0.1"
         port = os.environ.get("DAPR_HTTP_PORT") or "3500"
         sidecar_url = os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
-    target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
+    try:
+        target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
+    except (ValueError, httpx2.InvalidURL):
+        return False
     return (target.scheme, target.port) == (sidecar.scheme, sidecar.port) and (
         target.host == sidecar.host or {target.host, sidecar.host} <= _LOOPBACK
     )
