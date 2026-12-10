@@ -179,7 +179,7 @@ carry their own caller's token. The header is cleared before it is set, and it o
 goes to the app's own sidecar — a redirect away from that origin drops it. The
 sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
 `http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
-`sidecar_url=` to the client to name it yourself.
+`auth=DiagridIdentityAuth(sidecar_url=...)` to the client to name it yourself.
 
 For a client you cannot replace, install the same behaviour as a request hook:
 
