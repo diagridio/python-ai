@@ -560,6 +560,15 @@ class TestCredentialsChosenAtSend:
             assert all(isinstance(t, _IdentityTransport) for t in proxies)
             assert isinstance(client._transport, _IdentityTransport)
 
+    def test_a_client_without_the_private_transports_fails_loudly(self, monkeypatch):
+        class Renamed:
+            def __init__(self, **kwargs):
+                pass
+
+        monkeypatch.setattr(httpx2, "Client", Renamed)
+        with pytest.raises(RuntimeError, match="_transport, _mounts"):
+            Client()
+
     def test_the_callers_transport_is_wrapped_and_closed_not_replaced(self):
         closed = []
 

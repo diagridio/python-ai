@@ -180,8 +180,16 @@ def _guard_transports(client: _AnyClient, wrap: Callable[[Any], Any]) -> None:
 
     httpx2 builds its default and proxy transports inside the constructor and
     only reads proxy settings from the environment when no ``transport=`` is
-    given, so they are wrapped once built rather than passed in.
+    given, so they are wrapped once built rather than passed in.  Those are
+    private attributes: if an httpx2 release drops them, fail here rather than
+    build a client that silently sends no credentials.
     """
+    missing = [a for a in ("_transport", "_mounts") if not hasattr(client, a)]
+    if missing:
+        raise RuntimeError(
+            f"this httpx2 release has no {', '.join(missing)} on its clients; "
+            "diagrid.identity.http cannot guard its transports"
+        )
     client._transport = wrap(client._transport)
     client._mounts = {
         pattern: None if transport is None else wrap(transport)
