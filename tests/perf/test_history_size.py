@@ -3,7 +3,8 @@
 
 """The history a DurableAgent run propagates to its tool calls.
 
-The realistic long run is manual: ``RUN_PERF=1 pytest tests/perf -s``.
+The realistic long run is manual: ``RUN_PERF=1 pytest tests/perf -s``.  The
+same measurement against a local daprd is in ``test_history_size_daprd.py``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import pytest
 from dapr.ext.workflow import PropagatedHistory, PropagationScope
 
 from diagrid.identity.workflow import session_from_activity
+from tests.perf import agent_stub
 from tests.perf import history_size as hs
 
 SMALL = hs.RunShape(llm_turns=3, tool_calls=7, payload_bytes=2048)
@@ -83,28 +85,99 @@ def test_report_states_the_verdict():
     assert "PASS" in text
 
 
-def test_durable_agent_schedules_run_tool_as_an_activity_of_its_own_run():
-    durable = pytest.importorskip("dapr_agents.agents.durable")
-    schedule = getattr(durable.DurableAgent, "_schedule_run_tool", None)
-    if schedule is None:
-        pytest.skip("installed dapr-agents predates tool_call_headers")
-    agent = SimpleNamespace(
-        _tool_call_headers=lambda start: {},
-        _activity_name=lambda fn: "run_tool",
-        run_tool=object(),
-        _retry_policy=None,
-    )
-    ctx = mock.Mock()
+def _offline_agent(shape):
+    """Build the stub agent without a sidecar to read metadata from."""
+    from dapr.clients.health import DaprHealth
+    from dapr_agents.agents import base
 
-    schedule(agent, ctx, {"order": 0})
-
-    ctx.call_activity.assert_called_once_with(
-        "run_tool",
-        input={"order": 0},
-        retry_policy=None,
-        propagation=PropagationScope.OWN_HISTORY,
+    client = mock.MagicMock()
+    client.return_value.__enter__.return_value.get_metadata.return_value = (
+        SimpleNamespace(application_id="perf", registered_components=[])
     )
+    with (
+        mock.patch.object(DaprHealth, "wait_for_sidecar"),
+        mock.patch.object(base, "DaprClient", client),
+    ):
+        return agent_stub.build_agent(shape)
+
+
+def _drive(agent, ctx):
+    """Run ``agent_workflow`` to the end, answering each task it yields."""
+    from dapr_agents.agents import durable
+
+    tasks = []
+    llm_turns = 0
+    with mock.patch.object(
+        durable.wf, "when_all", lambda ts: SimpleNamespace(kind="when_all", tasks=ts)
+    ):
+        workflow = agent.agent_workflow(ctx, {"task": "look things up"})
+        answer = None
+        while True:
+            try:
+                task = workflow.send(answer)
+            except StopIteration as done:
+                return tasks, done.value
+            tasks.append(task)
+            if task.kind == "when_all":
+                answer = [
+                    {
+                        "role": "tool",
+                        "content": "r",
+                        "name": "lookup",
+                        "tool_call_id": t.kw["input"]["tool_call"]["id"],
+                    }
+                    for t in task.tasks
+                ]
+            elif task.name.endswith(".call_llm"):
+                llm_turns += 1
+                answer = (
+                    {
+                        "role": "assistant",
+                        "content": "a",
+                        "tool_calls": [agent_stub.tool_call(1, i) for i in range(2)],
+                    }
+                    if llm_turns == 1
+                    else {"role": "assistant", "content": "done"}
+                )
+            else:
+                answer = None
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+def test_agent_workflow_runs_tools_as_activities_of_its_own_run(sequential):
+    """``run_tool`` is an activity of the run that holds the grant.
+
+    dapr-agents 1.2.0 ``agents/durable.py``: ``agent_workflow`` (line 620)
+    dispatches each regular tool through ``self._schedule_run_tool`` (lines
+    1029 and 1043), which calls ``ctx.call_activity(..., propagation=
+    wf.PropagationScope.OWN_HISTORY)`` (line 1341) on the run's own context.
+    ``call_child_workflow`` is used only for orchestrators and agent-as-tool
+    calls, which a plain tool is not.
+    """
+    agent_stub.require_dapr_agents(fail=bool(os.environ.get("RUN_PERF")))
+    shape = hs.RunShape(llm_turns=1, tool_calls=2, sequential=sequential)
+    agent = _offline_agent(shape)
+    ctx = mock.Mock(instance_id="run-1", current_utc_datetime=hs._START)
+    ctx.call_activity.side_effect = lambda name, **kw: SimpleNamespace(
+        kind="activity", name=name, kw=kw
+    )
+
+    tasks, result = _drive(agent, ctx)
+
+    assert result == {"role": "assistant", "content": "done"}
     ctx.call_child_workflow.assert_not_called()
+    run_tools = [
+        c for c in ctx.call_activity.call_args_list if c.args[0].endswith(".run_tool")
+    ]
+    assert [c.args[0] for c in run_tools] == [f"{hs.AGENT}.run_tool"] * 2
+    assert all(
+        c.kwargs["propagation"] == PropagationScope.OWN_HISTORY for c in run_tools
+    )
+    assert [c.kwargs["input"]["instance_id"] for c in run_tools] == ["run-1"] * 2
+    # The order the model in history_size.build_history follows.
+    names = [t.name.rsplit(".", 1)[-1] for t in tasks if t.kind == "activity"]
+    assert names[:2] == ["record_initial_entry", "call_llm"]
+    assert names[-4:-2] == ["save_tool_results", "call_llm"]
 
 
 @pytest.mark.skipif(not os.environ.get("RUN_PERF"), reason="manual: set RUN_PERF=1")
