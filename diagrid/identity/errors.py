@@ -134,7 +134,23 @@ class SessionInsufficientScopeError(WorkflowSessionError):
     description = "this run's user session lacks the scope the call needs"
 
 
-_INSUFFICIENT_SCOPE = re.compile(r'\berror\s*=\s*"?insufficient_scope"?', re.IGNORECASE)
+# One ``name=value`` auth-param; a quoted value is consumed whole, so text
+# inside another parameter's quoted string never matches as a parameter.
+_AUTH_PARAM = re.compile(r'([\w!#$%&\'*+.^`|~-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s,"]*)')
+_QUOTED_PAIR = re.compile(r"\\(.)")
+
+
+def _is_insufficient_scope(www_authenticate: str) -> bool:
+    """Whether a challenge carries ``error="insufficient_scope"`` exactly."""
+    for match in _AUTH_PARAM.finditer(www_authenticate):
+        name, value = match.groups()
+        if name.lower() != "error":
+            continue
+        if value.startswith('"'):
+            value = _QUOTED_PAIR.sub(r"\1", value[1:-1])
+        if value.lower() == WorkflowSessionErrorCodes.INSUFFICIENT_SCOPE:
+            return True
+    return False
 
 
 def _session_error_for(
@@ -149,7 +165,7 @@ def _session_error_for(
         return SessionExpiredError()
     if status != 403:
         return None
-    if _INSUFFICIENT_SCOPE.search(www_authenticate):
+    if _is_insufficient_scope(www_authenticate):
         return SessionInsufficientScopeError()
     if code == WorkflowSessionErrorCodes.NO_SESSION:
         return SessionInvalidError()

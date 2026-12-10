@@ -45,8 +45,24 @@ MAPPED = [
     (403, None, "workflow.forward_unsupported", SessionForwardUnsupportedError),
     (403, SCOPE_CHALLENGE, None, SessionInsufficientScopeError),
     (403, 'Bearer error="insufficient_scope"', "x", SessionInsufficientScopeError),
+    (403, "Bearer error=insufficient_scope", None, SessionInsufficientScopeError),
+    (
+        403,
+        'Basic realm="a", Bearer error_description="x, y", error="insufficient_scope"',
+        None,
+        SessionInsufficientScopeError,
+    ),
 ]
-MAPPED_IDS = ["401", "401-any-body", "no-session", "forward", "scope", "scope-wins"]
+MAPPED_IDS = [
+    "401",
+    "401-any-body",
+    "no-session",
+    "forward",
+    "scope",
+    "scope-wins",
+    "scope-token",
+    "scope-after-quoted",
+]
 
 PASS_THROUGH = [
     (200, None, None),
@@ -55,6 +71,10 @@ PASS_THROUGH = [
     (403, None, None),
     (403, None, "oauth.missing_scope"),
     (403, 'Bearer error="invalid_token"', None),
+    (403, "Bearer error=insufficient_scope_x", None),
+    (403, 'Bearer error="insufficient_scope_x"', None),
+    (403, 'Bearer error_description="error=insufficient_scope"', None),
+    (403, 'Bearer realm="error=\\"insufficient_scope\\""', None),
 ]
 
 
