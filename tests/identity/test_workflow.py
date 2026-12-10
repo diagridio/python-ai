@@ -140,7 +140,6 @@ def test_decorator():
 
     @wf.with_workflow_session
     async def async_activity(ctx):
-        await asyncio.sleep(0)
         return _current_workflow_session()
 
     assert asyncio.run(async_activity(_Ctx(("run-1", [_started()])))) == SESSION

@@ -461,12 +461,8 @@ def test_nothing_goes_to_an_origin_other_than_the_sidecar(hooked):
     seen = {}
     kwargs = dict(transport=_recording_transport(seen), base_url="http://other.invalid")
     set_current_token("tok")
-    if hooked:
-        client = httpx2.Client(
-            event_hooks={"request": [attach_identity_headers]}, **kwargs
-        )
-    else:
-        client = Client(**kwargs)
+    hooks = {"request": [attach_identity_headers]}
+    client = httpx2.Client(event_hooks=hooks, **kwargs) if hooked else Client(**kwargs)
     with client:
         client.get("/call")
 

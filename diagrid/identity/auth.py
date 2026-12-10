@@ -28,17 +28,11 @@ EXECUTION_HEADER = "x-diagrid-workflow-execution"
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
-__all__ = [
-    "DiagridIdentityAuth",
-    "workflow_session_headers",
-]
+__all__ = ["DiagridIdentityAuth", "workflow_session_headers"]
 
 
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
-    """Whether *url* has the sidecar's origin; loopback names count as one host.
-
-    False when either URL cannot give an origin, such as a scheme-less endpoint.
-    """
+    """Whether *url* has the sidecar's origin; loopback names count as one host."""
     if not sidecar_url:
         host = os.environ.get("DAPR_RUNTIME_HOST") or "127.0.0.1"
         port = os.environ.get("DAPR_HTTP_PORT") or "3500"

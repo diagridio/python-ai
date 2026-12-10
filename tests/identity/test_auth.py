@@ -93,11 +93,7 @@ def test_unbound_reads_at_send_time_on_its_own_thread():
 def test_bound_carries_its_session_to_another_thread():
     auth = DiagridIdentityAuth(SESSION)
     result = {}
-
-    def send():
-        set_current_token("tok")
-        result.update(_sent(auth))
-
+    send = lambda: (set_current_token("tok"), result.update(_sent(auth)))  # noqa: E731
     thread = threading.Thread(target=send)
     thread.start()
     thread.join()

@@ -68,9 +68,8 @@ def _base_import_names() -> Set[str]:
 
 
 def test_identity_extra_declares_every_third_party_import():
-    undeclared = (
-        _third_party_import_names() - _declared_import_names() - _base_import_names()
-    )
+    undeclared = _third_party_import_names() - _declared_import_names()
+    undeclared -= _base_import_names()
     assert not undeclared, (
         f"diagrid/identity imports {sorted(undeclared)}, which the "
         f"'{IDENTITY_EXTRA}' extra does not declare — a clean "
