@@ -176,9 +176,11 @@ class BuildTaskTest(unittest.TestCase):
         # The Strands runner keeps the session's messages itself.
         previous = SimpleNamespace(runtime_status=SimpleNamespace(name="COMPLETED"))
         adapter = awsbedrock_runner.StrandsAdapter()
-        self.assertEqual(adapter.build_task(previous, "and hotels?"), "and hotels?")
         self.assertEqual(
-            adapter.build_task(None, "plan a trip to Rome"), "plan a trip to Rome"
+            adapter.build_task(None, previous, "and hotels?"), "and hotels?"
+        )
+        self.assertEqual(
+            adapter.build_task(None, None, "plan a trip to Rome"), "plan a trip to Rome"
         )
 
     def test_transcript_adapters_add_the_history(self):
@@ -191,12 +193,44 @@ class BuildTaskTest(unittest.TestCase):
             serialized_output=json.dumps({"final_response": ANSWER}),
         )
         self.assertEqual(
-            adapter.build_task(previous, "and hotels?"),
+            adapter.build_task(None, previous, "and hotels?"),
             f"User: plan a trip to Rome\nAssistant: {ANSWER}\nUser: and hotels?",
         )
         self.assertEqual(
-            adapter.build_task(None, "plan a trip to Rome"), "User: plan a trip to Rome"
+            adapter.build_task(None, None, "plan a trip to Rome"),
+            "User: plan a trip to Rome",
         )
+
+    def test_langgraph_sends_only_the_request_when_it_keeps_the_thread(self):
+        # The thread's messages already hold the earlier turns.
+        runner = SimpleNamespace(_continue_threads=True, _thread_store=object())
+        previous = completed(
+            langgraph_output(ANSWER),
+            {"channel_state": {"values": {"messages": [{"content": TASK}]}}},
+        )
+        adapter = awsbedrock_runner.LangGraphAdapter()
+        self.assertEqual(
+            adapter.build_task(runner, previous, "and hotels?"), "and hotels?"
+        )
+
+    def test_langgraph_adds_the_history_without_thread_state(self):
+        previous = completed(
+            langgraph_output(ANSWER),
+            {"channel_state": {"values": {"messages": [{"content": TASK}]}}},
+        )
+        adapter = awsbedrock_runner.LangGraphAdapter()
+        for name, runner in (
+            ("no store", SimpleNamespace(_continue_threads=True, _thread_store=None)),
+            (
+                "threads off",
+                SimpleNamespace(_continue_threads=False, _thread_store=object()),
+            ),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    adapter.build_task(runner, previous, "and hotels?"),
+                    f"{TASK}\nAssistant: {ANSWER}\nUser: and hotels?",
+                )
 
 
 def completed(output: dict, task_input=None):
