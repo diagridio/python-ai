@@ -10,6 +10,7 @@ from starlette.routing import Route
 from diagrid.identity import OAuthConfig
 from diagrid.identity.asgi import OAuthMiddleware
 
+from diagrid.identity.auth import SESSION_HEADER, DiagridIdentityAuth
 from diagrid.identity.http import (
     AsyncClient,
     Client,
@@ -22,6 +23,7 @@ from diagrid.identity.outbound import (
     clear_current_token,
     set_current_token,
 )
+from diagrid.identity.workflow import WorkflowSession, _current_session
 
 BASE_URL = "http://mcp.invalid"
 BARRIER_TIMEOUT = 10
@@ -294,6 +296,17 @@ class TestRedirects:
             "Bearer secret-obo" if forwarded else None,
         ]
 
+    def test_a_redirect_into_the_sidecar_carries_nothing(self):
+        seen = []
+        set_current_token("secret-obo")
+        with Client(
+            transport=self._redirecting_transport(seen, BASE_URL + "/call"),
+            follow_redirects=True,
+        ) as client:
+            client.get("http://other.invalid/start")
+
+        assert [header for _, header in seen] == [None, None]
+
     def test_async_client_drops_the_token_on_a_redirect_off_origin(self, monkeypatch):
         monkeypatch.setenv("DAPR_HTTP_ENDPOINT", "https://mcp.invalid")
         seen = []
@@ -369,6 +382,69 @@ class TestEventHookMerging:
         asyncio.run(body())
 
         assert statuses == [200]
+
+
+class TestCredentialsChosenAfterCallerHooks:
+    """The identity hook runs last, so a caller hook cannot steer credentials."""
+
+    @staticmethod
+    def _send(asynchronous, hook, auth=None):
+        seen = []
+
+        def handler(request):
+            headers = request.headers
+            seen.append(
+                (
+                    request.url.host,
+                    headers.get(USER_TOKEN_HEADER),
+                    headers.get(SESSION_HEADER),
+                )
+            )
+            return httpx2.Response(200)
+
+        kwargs = dict(transport=httpx2.MockTransport(handler), base_url=BASE_URL)
+        if not asynchronous:
+            with Client(auth=auth, event_hooks={"request": [hook]}, **kwargs) as c:
+                c.get("/call")
+            return seen
+
+        async def hook_async(request):
+            hook(request)
+
+        async def body():
+            hooks = {"request": [hook_async]}
+            async with AsyncClient(auth=auth, event_hooks=hooks, **kwargs) as c:
+                await c.get("/call")
+
+        asyncio.run(body())
+        return seen
+
+    @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+    def test_a_hook_routing_away_from_the_sidecar_drops_them(self, asynchronous):
+        def reroute(request):
+            request.url = httpx2.URL("http://other.invalid/call")
+
+        set_current_token("tok")
+        assert self._send(asynchronous, reroute) == [("other.invalid", None, None)]
+
+    @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("bound", [False, True], ids=["context", "bound"])
+    def test_a_hook_adding_a_token_beside_a_session_is_overridden(
+        self, asynchronous, bound
+    ):
+        session = WorkflowSession("grant", "exec")
+
+        def add_token(request):
+            request.headers[USER_TOKEN_HEADER] = "Bearer injected"
+
+        set_current_token("tok")
+        reset = _current_session.set(None if bound else session)
+        try:
+            auth = DiagridIdentityAuth(session) if bound else None
+            seen = self._send(asynchronous, add_token, auth)
+        finally:
+            _current_session.reset(reset)
+        assert seen == [("mcp.invalid", None, "grant")]
 
 
 class TestHooksOnCallerOwnedClients:

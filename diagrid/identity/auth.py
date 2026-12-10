@@ -28,6 +28,10 @@ EXECUTION_HEADER = "x-diagrid-workflow-execution"
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
+# httpx2 hands the same ``extensions`` dict to every redirect hop, so an
+# origin stamped on the first hop survives to be compared against later ones.
+_ORIGIN_EXTENSION = "diagrid_identity_origin"
+
 __all__ = ["DiagridIdentityAuth", "workflow_session_headers"]
 
 
@@ -65,16 +69,34 @@ def workflow_session_headers(
     return _credential_headers(_current_workflow_session())
 
 
+def _is_original_origin(request: httpx2.Request) -> bool:
+    """Whether *request* still addresses the origin first called.
+
+    httpx2 strips only ``Authorization`` when a redirect leaves the origin,
+    so without this a redirect from the sidecar would hand the credential to
+    whatever host it names, and a redirect from elsewhere would aim it at the
+    sidecar.  Scheme, host and port must all match: unlike httpx2, an upgrade
+    from HTTP to HTTPS counts as a different origin.
+    """
+    origin = request.url.origin
+    original = request.extensions.setdefault(_ORIGIN_EXTENSION, origin)
+    return bool(origin == original)
+
+
 def _set_credentials(
     request: httpx2.Request,
     session: Optional[WorkflowSession],
     sidecar_url: Optional[str],
 ) -> None:
-    """Clear every credential header on *request*, then set the chosen ones."""
+    """Clear every credential header on *request*, then set the chosen ones.
+
+    Sets them only when *request* addresses the sidecar and the origin first
+    called, so it is safe to rerun on every redirect hop.
+    """
     for name in CREDENTIAL_HEADERS:
         request.headers.pop(name, None)
-    if not _is_sidecar(request.url, sidecar_url):
-        logger.debug("credentials withheld: %s is not the sidecar", request.url)
+    if not _is_original_origin(request) or not _is_sidecar(request.url, sidecar_url):
+        logger.debug("credentials withheld from %s", request.url.origin)
         return
     request.headers.update(_credential_headers(session))
 
@@ -99,9 +121,13 @@ class DiagridIdentityAuth(httpx2.Auth):
     def __repr__(self) -> str:
         return f"DiagridIdentityAuth({'bound' if self._session else 'unbound'})"
 
+    def _apply(self, request: httpx2.Request) -> None:
+        _set_credentials(
+            request, self._session or _current_workflow_session(), self._sidecar_url
+        )
+
     def auth_flow(
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
-        session = self._session or _current_workflow_session()
-        _set_credentials(request, session, self._sidecar_url)
+        self._apply(request)
         yield request

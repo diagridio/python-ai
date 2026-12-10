@@ -32,25 +32,13 @@ On mcp 1.x a type checker rejects ``http_client=``: it is annotated
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx2
 
-from diagrid.identity.auth import (
-    CREDENTIAL_HEADERS,
-    DiagridIdentityAuth,
-    _set_credentials,
-)
-from diagrid.identity.workflow import _current_workflow_session
-
-logger = logging.getLogger(__name__)
+from diagrid.identity.auth import DiagridIdentityAuth
 
 _REQUEST_EVENT_HOOK = "request"
-
-# httpx2 hands the same ``extensions`` dict to every redirect hop, so an
-# origin stamped on the first hop survives to be compared against later ones.
-_ORIGIN_EXTENSION = "diagrid_identity_origin"
 
 _EventHook = Callable[..., Any]
 
@@ -75,15 +63,7 @@ def attach_identity_headers(request: httpx2.Request) -> None:
     headers are cleared first, so a request never carries an identity the
     current context does not hold, whatever set it.
     """
-    _attach(request, None)
-
-
-def _attach(request: httpx2.Request, sidecar_url: Optional[str]) -> None:
-    if not _is_original_origin(request):
-        _strip_credentials(request)
-        logger.debug("identity withheld: %s is not the origin called", request.url)
-        return
-    _set_credentials(request, _current_workflow_session(), sidecar_url)
+    DiagridIdentityAuth()._apply(request)
 
 
 async def attach_identity_headers_async(request: httpx2.Request) -> None:
@@ -104,30 +84,22 @@ def identity_hook(
         hook = identity_hook("http://127.0.0.1:3501", asynchronous=True)
         httpx2.AsyncClient(event_hooks={"request": [hook]})
     """
+    return _hook(DiagridIdentityAuth(sidecar_url=sidecar_url), asynchronous)
 
-    def hook(request: httpx2.Request) -> None:
-        _attach(request, sidecar_url)
+
+def _hook(auth: DiagridIdentityAuth, asynchronous: bool) -> _EventHook:
+    """A request hook choosing *auth*'s credentials again on every hop.
+
+    The factories put it after the caller's own hooks, so the credentials
+    match the request as it is finally sent, wherever those hooks pointed it.
+    """
+    if not asynchronous:
+        return auth._apply
 
     async def hook_async(request: httpx2.Request) -> None:
-        _attach(request, sidecar_url)
+        auth._apply(request)
 
-    return hook_async if asynchronous else hook
-
-
-def _strip_off_origin(request: httpx2.Request) -> None:
-    """Per-hop hook: httpx2 runs auth once and copies its headers onto every
-    redirect hop, so drop the credentials on a hop that leaves the origin."""
-    if not _is_original_origin(request):
-        _strip_credentials(request)
-
-
-async def _strip_off_origin_async(request: httpx2.Request) -> None:
-    _strip_off_origin(request)
-
-
-def _strip_credentials(request: httpx2.Request) -> None:
-    for name in CREDENTIAL_HEADERS:
-        request.headers.pop(name, None)
+    return hook_async
 
 
 def _identity_auth(auth: Any) -> DiagridIdentityAuth:
@@ -146,10 +118,11 @@ def AsyncClient(**kwargs: Any) -> httpx2.AsyncClient:
 
     A function returning a plain ``httpx2.AsyncClient``, not a subclass.
     """
+    auth = _identity_auth(kwargs.pop("auth", None))
     return httpx2.AsyncClient(
-        auth=_identity_auth(kwargs.pop("auth", None)),
+        auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _strip_off_origin_async
+            kwargs.pop("event_hooks", None), _hook(auth, asynchronous=True)
         ),
         **kwargs,
     )
@@ -160,27 +133,14 @@ def Client(**kwargs: Any) -> httpx2.Client:
 
     See :func:`AsyncClient`.
     """
+    auth = _identity_auth(kwargs.pop("auth", None))
     return httpx2.Client(
-        auth=_identity_auth(kwargs.pop("auth", None)),
+        auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _strip_off_origin
+            kwargs.pop("event_hooks", None), _hook(auth, asynchronous=False)
         ),
         **kwargs,
     )
-
-
-def _is_original_origin(request: httpx2.Request) -> bool:
-    """Whether *request* still addresses the origin the caller asked for.
-
-    The hook reruns on every redirect hop, and httpx2 strips only
-    ``Authorization`` when a hop leaves the origin — so without this a
-    redirect from the sidecar would hand the credential to whatever host it
-    names.  Scheme, host and port must all match: unlike httpx2, an upgrade
-    from HTTP to HTTPS counts as a different origin.
-    """
-    origin = request.url.origin
-    original = request.extensions.setdefault(_ORIGIN_EXTENSION, origin)
-    return bool(origin == original)
 
 
 def _with_identity_hook(
