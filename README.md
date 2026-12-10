@@ -229,9 +229,12 @@ result = yield ctx.call_activity(call_tool, input=payload, propagation=SESSION_P
 Each request carries one credential: `x-diagrid-workflow-session` and
 `x-diagrid-workflow-execution` when there is a session, otherwise
 `X-Diagrid-User-Token`, otherwise nothing. `diagrid.identity.auth.DiagridIdentityAuth`
-makes that choice; pass it as `auth=` to any `httpx2` client. Unbound, it reads the
-context per request and is safe to share; `DiagridIdentityAuth(session)` binds one
-session, for a client whose requests go out on another thread.
+makes that choice; pass it as `auth=` to the `Client` or `AsyncClient` above, which
+make it again on every redirect hop. httpx2 runs an auth once and copies its headers
+onto each hop, so on a plain `httpx2` client it sends nothing and logs a warning.
+Unbound, it reads the context per request and is safe to share;
+`DiagridIdentityAuth(session)` binds one session, for a client whose requests go out
+on another thread.
 `workflow_session_headers(url, sidecar_url=None)` returns the same headers as a dict
 for the URL you will send them to; it is empty when `url` is not the sidecar.
 

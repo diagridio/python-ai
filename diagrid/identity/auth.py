@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Dict, Generator, Optional, Union
+import threading
+from typing import Dict, Generator, Optional, Set, Union
 
 import httpx2
 
@@ -33,6 +34,18 @@ _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 _ORIGIN_EXTENSION = "diagrid_identity_origin"
 
 __all__ = ["DiagridIdentityAuth", "workflow_session_headers"]
+
+_warned: Set[str] = set()
+_warn_lock = threading.Lock()
+
+
+def _warn_once(message: str, *args: object) -> None:
+    """Log *message* at WARNING the first time this process sees it."""
+    with _warn_lock:
+        if message in _warned:
+            return
+        _warned.add(message)
+    logger.warning(message, *args)
 
 
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
@@ -83,6 +96,11 @@ def _is_original_origin(request: httpx2.Request) -> bool:
     return bool(origin == original)
 
 
+def _clear_credentials(request: httpx2.Request) -> None:
+    for name in CREDENTIAL_HEADERS:
+        request.headers.pop(name, None)
+
+
 def _set_credentials(
     request: httpx2.Request,
     session: Optional[WorkflowSession],
@@ -93,8 +111,7 @@ def _set_credentials(
     Sets them only when *request* addresses the sidecar and the origin first
     called, so it is safe to rerun on every redirect hop.
     """
-    for name in CREDENTIAL_HEADERS:
-        request.headers.pop(name, None)
+    _clear_credentials(request)
     if not _is_original_origin(request) or not _is_sidecar(request.url, sidecar_url):
         logger.debug("credentials withheld from %s", request.url.origin)
         return
@@ -102,7 +119,13 @@ def _set_credentials(
 
 
 class DiagridIdentityAuth(httpx2.Auth):
-    """``httpx2`` auth sending the workflow session or the user token.
+    """The workflow session or the user token, for the identity clients.
+
+    Pass it as ``auth=`` to :func:`diagrid.identity.http.Client` or
+    :func:`diagrid.identity.http.AsyncClient`, which choose its credentials on
+    every redirect hop.  httpx2 runs an auth once per request and copies its
+    headers onto each hop, so on a plain ``httpx2`` client it sends nothing
+    and logs a warning.
 
     Unbound, it reads the context when each request is sent, so one instance
     is safe to share.  Bound to *session*, it always sends that session: use
@@ -129,5 +152,11 @@ class DiagridIdentityAuth(httpx2.Auth):
     def auth_flow(
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
-        self._apply(request)
+        _clear_credentials(request)
         yield request
+        if _ORIGIN_EXTENSION not in request.extensions:
+            _warn_once(
+                "DiagridIdentityAuth sent no credentials: a plain httpx2 client"
+                " cannot check redirect hops, so use diagrid.identity.http.Client"
+                " or AsyncClient"
+            )

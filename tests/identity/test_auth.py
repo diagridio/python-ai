@@ -5,6 +5,7 @@ import threading
 import httpx2
 import pytest
 
+from diagrid.identity import auth as auth_module
 from diagrid.identity.auth import (
     EXECUTION_HEADER,
     SESSION_HEADER,
@@ -39,6 +40,7 @@ NOTHING_SENT = {SESSION_HEADER: None, EXECUTION_HEADER: None, USER_TOKEN_HEADER:
 def clean_context(monkeypatch):
     for name in ("DAPR_HTTP_ENDPOINT", "DAPR_RUNTIME_HOST", "DAPR_HTTP_PORT"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(auth_module, "_warned", set())
     clear_current_token()
     token = _current_session.set(None)
     yield
@@ -53,7 +55,7 @@ def _sent(auth, url=SIDECAR + "/v1.0/invoke/x", headers=None):
         seen.update({h: request.headers.get(h) for h in NOTHING_SENT})
         return httpx2.Response(200)
 
-    with httpx2.Client(transport=httpx2.MockTransport(handler), auth=auth) as client:
+    with Client(transport=httpx2.MockTransport(handler), auth=auth) as client:
         client.get(url, headers=headers)
     return seen
 
@@ -168,6 +170,27 @@ def test_redirects(location, forwarded):
     _current_session.set(SESSION)
     asyncio.run(body())
     assert seen == [GRANT, GRANT if forwarded else None]
+
+
+def test_a_plain_client_cannot_guard_redirects_so_gets_nothing(caplog):
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get(SESSION_HEADER))
+        if len(seen) == 1:
+            return httpx2.Response(307, headers={"Location": "https://evil.example/"})
+        return httpx2.Response(200)
+
+    _current_session.set(SESSION)
+    with httpx2.Client(
+        transport=httpx2.MockTransport(handler),
+        auth=DiagridIdentityAuth(),
+        follow_redirects=True,
+    ) as client:
+        client.get(SIDECAR, headers={SESSION_HEADER: "stale"})
+        client.get(SIDECAR)
+    assert seen == [None] * 3
+    assert caplog.text.count("diagrid.identity.http.Client") == 1
 
 
 def test_grant_is_never_logged(caplog):
