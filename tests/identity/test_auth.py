@@ -235,6 +235,17 @@ def test_every_withheld_credential_logs_at_debug(caplog):
     ] * 3
 
 
+def test_a_withheld_ipv6_origin_is_logged_in_brackets(caplog):
+    _current_session.set(SESSION)
+    with caplog.at_level(logging.DEBUG, logger=auth_module.__name__):
+        _sent(DiagridIdentityAuth(), url="http://[::1]:3500/x")
+    assert len(caplog.records) == 2
+    assert all(
+        r.getMessage().startswith("credentials withheld from http://[::1]:3500")
+        for r in caplog.records
+    )
+
+
 def test_grant_is_never_logged(caplog):
     _current_session.set(SESSION)
     with caplog.at_level(logging.DEBUG):

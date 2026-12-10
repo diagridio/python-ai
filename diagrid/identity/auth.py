@@ -109,6 +109,12 @@ def _clear_credentials(request: httpx2.Request) -> None:
         request.headers.pop(name, None)
 
 
+def _format_origin(origin: httpx2.Origin) -> str:
+    """*origin* as ``scheme://host:port``, an IPv6 host in brackets."""
+    host = f"[{origin.host}]" if ":" in origin.host else origin.host
+    return f"{origin.scheme}://{host}:{origin.port}"
+
+
 def _set_credentials(
     request: httpx2.Request,
     session: Optional[WorkflowSession],
@@ -124,8 +130,7 @@ def _set_credentials(
     if _is_original_origin(request) and _is_sidecar(request.url, sidecar_url):
         request.headers.update(credentials)
     elif credentials:
-        origin = request.url.origin
-        target = f"{origin.scheme}://{origin.host}:{origin.port}"
+        target = _format_origin(request.url.origin)
         logger.debug("credentials withheld from %s", target)
         _warn_once(
             "credentials withheld from %s: only the sidecar, called directly,"
