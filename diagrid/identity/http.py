@@ -9,7 +9,7 @@ stateless request, so the caller's credential has to ride on it explicitly::
 
     from mcp.client.streamable_http import streamable_http_client
 
-    from diagrid.identity.auth import DiagridIdentityAuth
+    from diagrid.identity.auth import _AUTH_EXTENSION, DiagridIdentityAuth
     from diagrid.identity.http import AsyncClient
 
     client = AsyncClient(auth=DiagridIdentityAuth(sidecar_url=SIDECAR_URL))
@@ -46,11 +46,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx2
 
-from diagrid.identity.auth import DiagridIdentityAuth
+from diagrid.identity.auth import _AUTH_EXTENSION, DiagridIdentityAuth
 
 _REQUEST_EVENT_HOOK = "request"
 
 _EventHook = Callable[..., Any]
+_ChooseAuth = Callable[[httpx2.Request], DiagridIdentityAuth]
 
 __all__ = [
     "AsyncClient",
@@ -94,20 +95,39 @@ def identity_hook(
         hook = identity_hook("http://127.0.0.1:3501", asynchronous=True)
         httpx2.AsyncClient(event_hooks={"request": [hook]})
     """
-    return _hook(DiagridIdentityAuth(sidecar_url=sidecar_url), asynchronous)
+    auth = DiagridIdentityAuth(sidecar_url=sidecar_url)
+    return _hook(lambda _request: auth, asynchronous)
 
 
-def _hook(auth: DiagridIdentityAuth, asynchronous: bool) -> _EventHook:
-    """A request hook choosing *auth*'s credentials again on every hop.
+def _auth_that_ran(default: DiagridIdentityAuth) -> _ChooseAuth:
+    """The :class:`DiagridIdentityAuth` httpx2 ran for a request, else *default*.
+
+    A per-request ``auth=`` or a later ``client.auth`` replaces the one the
+    factory captured, and a bound session in it must still be the one sent.
+    """
+
+    def choose(request: httpx2.Request) -> DiagridIdentityAuth:
+        ran = request.extensions.get(_AUTH_EXTENSION)
+        return ran if isinstance(ran, DiagridIdentityAuth) else default
+
+    return choose
+
+
+def _hook(choose: _ChooseAuth, asynchronous: bool) -> _EventHook:
+    """A request hook choosing credentials again on every hop.
 
     The factories put it after the caller's own hooks, so the credentials
     match the request as it is finally sent, wherever those hooks pointed it.
     """
+
+    def hook(request: httpx2.Request) -> None:
+        choose(request)._apply(request)
+
     if not asynchronous:
-        return auth._apply
+        return hook
 
     async def hook_async(request: httpx2.Request) -> None:
-        auth._apply(request)
+        hook(request)
 
     return hook_async
 
@@ -132,7 +152,7 @@ def AsyncClient(**kwargs: Any) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
         auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _hook(auth, asynchronous=True)
+            kwargs.pop("event_hooks", None), _hook(_auth_that_ran(auth), asynchronous=True)
         ),
         **kwargs,
     )
@@ -147,7 +167,7 @@ def Client(**kwargs: Any) -> httpx2.Client:
     return httpx2.Client(
         auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _hook(auth, asynchronous=False)
+            kwargs.pop("event_hooks", None), _hook(_auth_that_ran(auth), asynchronous=False)
         ),
         **kwargs,
     )

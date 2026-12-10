@@ -118,6 +118,20 @@ def test_factory_takes_only_an_identity_auth():
         Client(auth=("user", "pass"))
 
 
+def test_factory_sends_the_identity_auth_that_ran_for_the_request():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get(SESSION_HEADER))
+        return httpx2.Response(200)
+
+    with Client(transport=httpx2.MockTransport(handler)) as c:
+        c.get(SIDECAR, auth=DiagridIdentityAuth(SESSION))
+        c.auth = DiagridIdentityAuth(SESSION)
+        c.get(SIDECAR)
+    assert seen == [GRANT, GRANT]
+
+
 @pytest.mark.parametrize(
     ("env", "url", "sent"),
     [

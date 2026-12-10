@@ -29,9 +29,11 @@ EXECUTION_HEADER = "x-diagrid-workflow-execution"
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
-# httpx2 hands the same ``extensions`` dict to every redirect hop, so an
-# origin stamped on the first hop survives to be compared against later ones.
+# httpx2 copies a request's ``extensions`` onto each redirect hop it builds,
+# so an origin stamped on the first hop survives to be compared against later
+# ones, and the auth that ran for the request stays visible to every hop.
 _ORIGIN_EXTENSION = "diagrid_identity_origin"
+_AUTH_EXTENSION = "diagrid_identity_auth"
 
 __all__ = ["DiagridIdentityAuth", "workflow_session_headers"]
 
@@ -159,6 +161,7 @@ class DiagridIdentityAuth(httpx2.Auth):
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
         _clear_credentials(request)
+        request.extensions[_AUTH_EXTENSION] = self
         yield request
         if _ORIGIN_EXTENSION not in request.extensions:
             _warn_once(
