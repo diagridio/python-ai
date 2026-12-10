@@ -198,8 +198,8 @@ the header omitted rather than raising.
 ### Workflow sessions in activities
 
 A workflow run started on a user's behalf carries a session grant on its start
-event. Schedule the activity with `SESSION_PROPAGATION` and decorate it, and calls
-it makes through the clients above carry the session instead of a user token:
+event. Schedule the activity with `SESSION_PROPAGATION` and decorate it (sync or
+async), and its calls through the clients above carry the session instead of a user token:
 
 ```python
 from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
@@ -215,13 +215,12 @@ result = yield ctx.call_activity(call_tool, input=payload, propagation=SESSION_P
 ```
 
 - `SESSION_PROPAGATION` is `PropagationScope.START_EVENT_ONLY` when the installed
-  Dapr SDK has it, otherwise `OWN_HISTORY`. Set
-  `DIAGRID_SESSION_PROPAGATION=own_history` to force `OWN_HISTORY` on a runtime
-  where the narrower scope misbehaves.
+  Dapr SDK has it, otherwise `OWN_HISTORY`. Set `DIAGRID_SESSION_PROPAGATION=own_history`
+  to force `OWN_HISTORY` on a runtime where the narrower scope misbehaves.
 - `session_from_activity(ctx)` returns the run's `WorkflowSession(grant,
   execution_id)` (its `repr` hides the grant), or `None` when nothing was
   propagated or the run has no grant. A history without the run's own start event
-  also gives `None`, after one warning per process naming the setting above.
+  or its execution ID also gives `None`, after one warning per process naming the setting.
 - `workflow_session(ctx)`, the context manager behind the decorator, resets the
   session when the activity ends, even when it raises. Child runs get no grant.
 
@@ -231,8 +230,8 @@ Each request carries one credential: `x-diagrid-workflow-session` and
 makes that choice; pass it as `auth=` to any `httpx2` client. Unbound, it reads the
 context per request and is safe to share; `DiagridIdentityAuth(session)` binds one
 session, for a client whose requests go out on another thread.
-`workflow_session_headers(url)` returns the same headers as a dict, empty when
-`url` is not the sidecar.
+`workflow_session_headers(url, sidecar_url=None)` returns the same headers as a dict:
+empty when `url` is not the sidecar, and unchecked when you pass no `url`.
 
 ### `OAuthConfig`
 
