@@ -29,7 +29,9 @@ Three things follow from those two lines:
 - **Outbound propagation** — `GET /downstream` makes one GET to `$DOWNSTREAM_URL`
   (default `http://localhost:8081/whoami`) through
   `diagrid.identity.http.AsyncClient`, which attaches the caller's identity headers
-  at send time so the callee verifies the same user. It returns
+  at send time so the callee verifies the same user. Credentials only go to the
+  sidecar's origin, so the client passes `auth=DiagridIdentityAuth(sidecar_url=...)`
+  naming `$DOWNSTREAM_URL`; point it at the sidecar in a real deployment. It returns
   `{"downstream": "<the raw body>"}`, or 502 `{"error": "downstream_unreachable"}`
   if the call fails. The client is built **once**, in the app's `lifespan`, and shared
   by every request: the token is read from the request context at send time rather

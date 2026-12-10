@@ -191,7 +191,9 @@ from diagrid.identity.http import attach_identity_headers_async
 client = httpx2.AsyncClient(event_hooks={"request": [attach_identity_headers_async]})
 ```
 
-`attach_identity_headers` is the synchronous counterpart. A call made with no inbound
+`attach_identity_headers` is the synchronous counterpart, and
+`identity_hook(sidecar_url, asynchronous=...)` builds either one for a sidecar you
+name yourself. A call made with no inbound
 user context — a cron, pub/sub or scheduled trigger — proceeds unauthenticated with
 the header omitted rather than raising.
 

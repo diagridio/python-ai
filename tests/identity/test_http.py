@@ -15,6 +15,7 @@ from diagrid.identity.http import (
     Client,
     attach_identity_headers,
     attach_identity_headers_async,
+    identity_hook,
 )
 from diagrid.identity.outbound import (
     USER_TOKEN_HEADER,
@@ -398,6 +399,32 @@ class TestHooksOnCallerOwnedClients:
         asyncio.run(body())
 
         assert seen == {"/call": "Bearer byo-async"}
+
+    def test_identity_hook_names_the_sidecar(self):
+        other = "http://other.invalid"
+        seen = {}
+
+        async def body():
+            hook = identity_hook(other, asynchronous=True)
+            async with httpx2.AsyncClient(
+                transport=_recording_transport(seen), event_hooks={"request": [hook]}
+            ) as client:
+                await client.get(other + "/named")
+                await client.get(BASE_URL + "/default")
+
+        set_current_token("named")
+        asyncio.run(body())
+        with httpx2.Client(
+            transport=_recording_transport(seen),
+            event_hooks={"request": [identity_hook(other)]},
+        ) as client:
+            client.get(other + "/sync")
+
+        assert seen == {
+            "/named": "Bearer named",
+            "/default": None,
+            "/sync": "Bearer named",
+        }
 
 
 def test_middleware_verified_token_reaches_concurrent_outbound_calls():

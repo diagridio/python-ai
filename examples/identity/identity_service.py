@@ -40,6 +40,7 @@ from starlette.routing import Route
 
 from diagrid.identity import OAuthConfig
 from diagrid.identity.asgi import OAuthMiddleware, verified_user
+from diagrid.identity.auth import DiagridIdentityAuth
 from diagrid.identity.http import AsyncClient
 
 DEFAULT_DOWNSTREAM_URL = "http://localhost:8081/whoami"
@@ -86,8 +87,13 @@ async def downstream(request: Request) -> JSONResponse:
 
 @contextlib.asynccontextmanager
 async def lifespan(app: Starlette) -> AsyncIterator[None]:
-    """Build the outbound client once, and close it on shutdown."""
-    async with AsyncClient() as client:
+    """Build the outbound client once, and close it on shutdown.
+
+    Credentials only go to the sidecar's origin, so the downstream service,
+    which stands in for the sidecar here, is named as that origin.
+    """
+    url = os.environ.get("DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL)
+    async with AsyncClient(auth=DiagridIdentityAuth(sidecar_url=url)) as client:
         app.state.downstream_client = client
         yield
 

@@ -62,6 +62,7 @@ __all__ = [
     "Client",
     "attach_identity_headers",
     "attach_identity_headers_async",
+    "identity_hook",
 ]
 
 
@@ -77,11 +78,15 @@ def attach_identity_headers(request: httpx2.Request) -> None:
     headers are cleared first, so a request never carries an identity the
     current context does not hold, whatever set it.
     """
+    _attach(request, None)
+
+
+def _attach(request: httpx2.Request, sidecar_url: Optional[str]) -> None:
     if not _is_original_origin(request):
         _strip_credentials(request)
         logger.debug("identity withheld: %s is not the origin called", request.url)
         return
-    _set_credentials(request, _current_workflow_session(), None)
+    _set_credentials(request, _current_workflow_session(), sidecar_url)
 
 
 async def attach_identity_headers_async(request: httpx2.Request) -> None:
@@ -90,6 +95,26 @@ async def attach_identity_headers_async(request: httpx2.Request) -> None:
     httpx2 requires an awaitable event hook on an ``AsyncClient``.
     """
     attach_identity_headers(request)
+
+
+def identity_hook(
+    sidecar_url: Optional[str] = None, *, asynchronous: bool = False
+) -> _EventHook:
+    """:func:`attach_identity_headers` for a sidecar you name yourself.
+
+    Pass ``asynchronous=True`` for an ``httpx2.AsyncClient``::
+
+        hook = identity_hook("http://127.0.0.1:3501", asynchronous=True)
+        httpx2.AsyncClient(event_hooks={"request": [hook]})
+    """
+
+    def hook(request: httpx2.Request) -> None:
+        _attach(request, sidecar_url)
+
+    async def hook_async(request: httpx2.Request) -> None:
+        _attach(request, sidecar_url)
+
+    return hook_async if asynchronous else hook
 
 
 def _strip_off_origin(request: httpx2.Request) -> None:
