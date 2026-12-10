@@ -177,11 +177,17 @@ The token is read from the inbound request context at *send* time, not baked in 
 construction, so one long-lived client is safe to share: concurrent requests each
 carry their own caller's token. The header is cleared before it is set, and it only
 goes to the app's own sidecar — a redirect away from that origin drops it. The
-first credential withheld logs a warning, and every one logs at DEBUG. This is a
-change from earlier releases, which sent the token to any URL the client called. The
+first credential withheld logs a warning, and every one logs at DEBUG. The
 sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
 `http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
 `auth=DiagridIdentityAuth(sidecar_url=...)` to the client to name it yourself.
+
+> **Upgrading:** earlier releases of `Client()`, `AsyncClient()` and the
+> `attach_identity_headers` hooks sent the user token to every URL the client called.
+> They now send it only to the sidecar, so a call made straight to another host goes
+> out without it. Route those calls through the sidecar. To name a sidecar that is not at
+> the Dapr default, set `DAPR_HTTP_ENDPOINT`, or pass `DiagridIdentityAuth(sidecar_url=...)`
+> to the client or use `identity_hook(sidecar_url)` as the hook.
 
 For a client you cannot replace, install the same behaviour as a request hook:
 
