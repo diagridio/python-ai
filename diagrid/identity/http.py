@@ -155,7 +155,8 @@ def AsyncClient(**kwargs: Any) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
         auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _hook(_auth_that_ran(auth), asynchronous=True)
+            kwargs.pop("event_hooks", None),
+            _hook(_auth_that_ran(auth), asynchronous=True),
         ),
         **kwargs,
     )
@@ -170,7 +171,8 @@ def Client(**kwargs: Any) -> httpx2.Client:
     return httpx2.Client(
         auth=auth,
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), _hook(_auth_that_ran(auth), asynchronous=False)
+            kwargs.pop("event_hooks", None),
+            _hook(_auth_that_ran(auth), asynchronous=False),
         ),
         **kwargs,
     )
