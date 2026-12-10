@@ -14,8 +14,14 @@ from typing import Final
 __all__ = [
     "IdentityNotConfiguredError",
     "OAuthErrorCodes",
+    "SessionExpiredError",
+    "SessionForwardUnsupportedError",
+    "SessionInsufficientScopeError",
+    "SessionInvalidError",
     "TokenVerificationError",
     "VerifierNotReadyError",
+    "WorkflowSessionError",
+    "WorkflowSessionErrorCodes",
 ]
 
 
@@ -59,3 +65,49 @@ class IdentityNotConfiguredError(RuntimeError):
 
     Subclasses :class:`RuntimeError`, which is what the middleware catches.
     """
+
+
+class WorkflowSessionErrorCodes:
+    """The ``workflow.*`` codes the sidecar returns as ``{"error": "<code>"}``."""
+
+    NO_SESSION: Final[str] = "workflow.no_session"
+    FORWARD_UNSUPPORTED: Final[str] = "workflow.forward_unsupported"
+
+
+class WorkflowSessionError(Exception):
+    """The sidecar refused a call made with a workflow session.
+
+    The message is ``tool_message``, fixed text a model may see; never the grant.
+    """
+
+    status_code = 0
+    tool_message = "The call was refused for this run's user session; do not retry."
+
+    def __init__(self) -> None:
+        super().__init__(self.tool_message)
+
+
+class SessionExpiredError(WorkflowSessionError):
+    """401: the run's session has expired."""
+
+    status_code = 401
+    tool_message = "The user's session for this run has expired; do not retry."
+
+
+class SessionInvalidError(WorkflowSessionError):
+    """403 ``workflow.no_session``."""
+
+    status_code = 403
+
+
+class SessionForwardUnsupportedError(WorkflowSessionError):
+    """403 ``workflow.forward_unsupported``: the target cannot take a session."""
+
+    status_code = 403
+
+
+class SessionInsufficientScopeError(WorkflowSessionError):
+    """403 with ``WWW-Authenticate: ... error="insufficient_scope"``."""
+
+    status_code = 403
+    tool_message = "The user has not granted the access this needs; do not retry."

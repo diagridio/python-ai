@@ -33,6 +33,12 @@ def clear_token():
     clear_current_token()
 
 
+@pytest.fixture(autouse=True)
+def sidecar_at_base_url(monkeypatch):
+    """Credentials only go to the sidecar, so name the test origin as it."""
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", BASE_URL)
+
+
 def _recording_transport(seen):
     """MockTransport recording the identity header of every request by path."""
 
@@ -266,7 +272,10 @@ class TestRedirects:
             "subdomain",
         ],
     )
-    def test_token_travels_only_to_the_origin_called(self, called, location, forwarded):
+    def test_token_travels_only_to_the_origin_called(
+        self, called, location, forwarded, monkeypatch
+    ):
+        monkeypatch.setenv("DAPR_HTTP_ENDPOINT", called)
         seen = []
         set_current_token("secret-obo")
         with Client(
@@ -284,7 +293,8 @@ class TestRedirects:
             "Bearer secret-obo" if forwarded else None,
         ]
 
-    def test_async_client_drops_the_token_on_a_redirect_off_origin(self):
+    def test_async_client_drops_the_token_on_a_redirect_off_origin(self, monkeypatch):
+        monkeypatch.setenv("DAPR_HTTP_ENDPOINT", "https://mcp.invalid")
         seen = []
 
         async def body():
@@ -444,3 +454,20 @@ def test_middleware_verified_token_reaches_concurrent_outbound_calls():
         "/alice": "Bearer alice.raw.token",
         "/bob": "Bearer bob.raw.token",
     }
+
+
+@pytest.mark.parametrize("hooked", [False, True], ids=["client", "hook"])
+def test_nothing_goes_to_an_origin_other_than_the_sidecar(hooked):
+    seen = {}
+    kwargs = dict(transport=_recording_transport(seen), base_url="http://other.invalid")
+    set_current_token("tok")
+    if hooked:
+        client = httpx2.Client(
+            event_hooks={"request": [attach_identity_headers]}, **kwargs
+        )
+    else:
+        client = Client(**kwargs)
+    with client:
+        client.get("/call")
+
+    assert seen == {"/call": None}

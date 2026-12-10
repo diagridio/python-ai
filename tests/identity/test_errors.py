@@ -36,3 +36,21 @@ class TestIdentityNotConfiguredError:
 class TestVerifierNotReadyError:
     def test_carries_its_message(self):
         assert str(VerifierNotReadyError("JWKS loading")) == "JWKS loading"
+
+
+def test_workflow_session_errors():
+    from diagrid.identity import errors
+
+    expected = {
+        errors.SessionExpiredError: 401,
+        errors.SessionInvalidError: 403,
+        errors.SessionForwardUnsupportedError: 403,
+        errors.SessionInsufficientScopeError: 403,
+    }
+    for error, status in expected.items():
+        assert issubclass(error, errors.WorkflowSessionError)
+        assert error.status_code == status
+        assert str(error()) == error.tool_message
+    assert errors.WorkflowSessionErrorCodes.NO_SESSION == "workflow.no_session"
+    codes = errors.WorkflowSessionErrorCodes
+    assert codes.FORWARD_UNSUPPORTED == "workflow.forward_unsupported"

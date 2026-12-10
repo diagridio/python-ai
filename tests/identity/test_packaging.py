@@ -60,8 +60,17 @@ def _third_party_import_names() -> Set[str]:
     }
 
 
+def _base_import_names() -> Set[str]:
+    """Import names of ``diagrid``'s own dependencies, which every install has."""
+    with (_REPO_ROOT / "pyproject.toml").open("rb") as fh:
+        dependencies = tomllib.load(fh)["project"]["dependencies"]
+    return {req.split("[")[0].split(">")[0].strip() for req in dependencies}
+
+
 def test_identity_extra_declares_every_third_party_import():
-    undeclared = _third_party_import_names() - _declared_import_names()
+    undeclared = (
+        _third_party_import_names() - _declared_import_names() - _base_import_names()
+    )
     assert not undeclared, (
         f"diagrid/identity imports {sorted(undeclared)}, which the "
         f"'{IDENTITY_EXTRA}' extra does not declare — a clean "

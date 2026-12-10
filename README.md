@@ -176,8 +176,10 @@ client = AsyncClient()  # an httpx2.AsyncClient that sends the caller's token
 The token is read from the inbound request context at *send* time, not baked in at
 construction, so one long-lived client is safe to share: concurrent requests each
 carry their own caller's token. The header is cleared before it is set, and it only
-ever travels to the origin the caller addressed — a redirect away from that origin
-drops it.
+goes to the app's own sidecar — a redirect away from that origin drops it. The
+sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
+`http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
+`sidecar_url=` to the client to name it yourself.
 
 For a client you cannot replace, install the same behaviour as a request hook:
 
@@ -192,6 +194,52 @@ client = httpx2.AsyncClient(event_hooks={"request": [attach_identity_headers_asy
 `attach_identity_headers` is the synchronous counterpart. A call made with no inbound
 user context — a cron, pub/sub or scheduled trigger — proceeds unauthenticated with
 the header omitted rather than raising.
+
+### Workflow sessions in activities
+
+A workflow run started on a user's behalf carries a session grant on its start
+event. Schedule the activity with `SESSION_PROPAGATION` and decorate it, and calls
+it makes through the clients above carry the session instead of a user token:
+
+```python
+from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
+
+
+@with_workflow_session
+def call_tool(ctx, payload):
+    return client.post(TOOL_URL, json=payload).json()
+
+
+# in the workflow:
+result = yield ctx.call_activity(call_tool, input=payload, propagation=SESSION_PROPAGATION)
+```
+
+- `SESSION_PROPAGATION` is `PropagationScope.START_EVENT_ONLY` when the installed
+  Dapr SDK has it, otherwise `OWN_HISTORY`. Set
+  `DIAGRID_SESSION_PROPAGATION=own_history` to force `OWN_HISTORY` on a runtime
+  where the narrower scope misbehaves.
+- `session_from_activity(ctx)` returns the run's `WorkflowSession(grant,
+  execution_id)` (its `repr` hides the grant), or `None` when nothing was
+  propagated or the run has no grant. A history without the run's own start event
+  also gives `None`, after one warning per process naming the setting above.
+- `workflow_session(ctx)`, the context manager behind the decorator, resets the
+  session when the activity ends, even when it raises. Child runs get no grant.
+
+Each request carries one credential: `x-diagrid-workflow-session` and
+`x-diagrid-workflow-execution` when there is a session, otherwise
+`X-Diagrid-User-Token`, otherwise nothing. `diagrid.identity.auth.DiagridIdentityAuth`
+makes that choice; pass it as `auth=` to any `httpx2` client. Unbound, it reads the
+context per request and is safe to share; `DiagridIdentityAuth(session)` binds one
+session, for a client whose requests go out on another thread.
+`workflow_session_headers(url)` returns the same headers as a dict, empty when
+`url` is not the sidecar.
+
+`raise_for_session_error(response)` raises a `diagrid.identity.errors.WorkflowSessionError`
+when the sidecar refuses a session: `SessionExpiredError` (401), `SessionInvalidError`
+(403 `workflow.no_session`), `SessionForwardUnsupportedError` (403
+`workflow.forward_unsupported`) or `SessionInsufficientScopeError` (403,
+`error="insufficient_scope"`). `diagrid.identity.workflow.map_session_error(exc)`
+gives a `tool_error` for the model and a non-retryable `activity_failure` to raise.
 
 ### `OAuthConfig`
 

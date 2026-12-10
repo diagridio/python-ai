@@ -1,0 +1,175 @@
+# Copyright (c) 2026-Present Diagrid Inc.
+# SPDX-License-Identifier: BUSL-1.1
+
+"""The workflow session an activity acts under.
+
+A run started on a user's behalf carries a session grant as the
+``diagrid.io/session-grant`` tag on its ``ExecutionStarted`` event.  Schedule
+activities with ``propagation=SESSION_PROPAGATION`` and decorate them with
+:func:`with_workflow_session`; outbound calls made through
+:class:`diagrid.identity.auth.DiagridIdentityAuth` then carry the session.
+Child runs get no grant, and an activity never falls back to an ancestor's.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Optional, TypeVar, cast
+
+from dapr.ext.workflow import PropagationScope
+from dapr.ext.workflow._durabletask.task import NonRetryableError
+
+from diagrid.identity.errors import WorkflowSessionError
+
+logger = logging.getLogger(__name__)
+
+SESSION_GRANT_TAG = "diagrid.io/session-grant"
+PROPAGATION_SETTING = "DIAGRID_SESSION_PROPAGATION"
+_OWN_HISTORY = "own_history"
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+__all__ = [
+    "SESSION_PROPAGATION",
+    "SessionErrorMapping",
+    "WorkflowSession",
+    "map_session_error",
+    "session_from_activity",
+    "with_workflow_session",
+    "workflow_session",
+]
+
+
+def _select_propagation(
+    scopes: Any = PropagationScope, setting: Optional[str] = None
+) -> Any:
+    """``START_EVENT_ONLY`` when the SDK has it, else ``OWN_HISTORY``.
+
+    ``DIAGRID_SESSION_PROPAGATION=own_history`` forces ``OWN_HISTORY``.
+    """
+    if setting is None:
+        setting = os.environ.get(PROPAGATION_SETTING, "")
+    if setting.strip().lower() == _OWN_HISTORY:
+        return scopes.OWN_HISTORY
+    return getattr(scopes, "START_EVENT_ONLY", scopes.OWN_HISTORY)
+
+
+SESSION_PROPAGATION: PropagationScope = _select_propagation()
+
+
+@dataclass(frozen=True)
+class WorkflowSession:
+    """One run's session grant and the execution it was read from.
+
+    No instance ID: the grant names its run.  ``repr`` redacts the grant.
+    """
+
+    grant: str
+    execution_id: str
+
+    def __repr__(self) -> str:
+        return f"WorkflowSession(grant=<redacted>, execution_id={self.execution_id!r})"
+
+
+_current_session: ContextVar[Optional[WorkflowSession]] = ContextVar(
+    "_current_workflow_session", default=None
+)
+_missing_start_warned = False
+_warn_lock = threading.Lock()
+
+
+def _current_workflow_session() -> Optional[WorkflowSession]:
+    """Internal: the session :class:`DiagridIdentityAuth` reads at send time."""
+    return _current_session.get()
+
+
+def _warn_missing_start_event() -> None:
+    global _missing_start_warned
+    with _warn_lock:
+        if _missing_start_warned:
+            return
+        _missing_start_warned = True
+    logger.warning(
+        "an activity's propagated history lacks its own run's start event, so it "
+        "runs without a workflow session; if the runtime mishandles the "
+        "start-event-only scope, set %s=%s",
+        PROPAGATION_SETTING,
+        _OWN_HISTORY,
+    )
+
+
+def session_from_activity(ctx: Any) -> Optional[WorkflowSession]:
+    """Read the run's session from an activity's propagated history.
+
+    Takes the ``ExecutionStarted`` event in the chunk whose instance is
+    ``ctx.workflow_id``, whether that chunk holds just the start event or the
+    run's full history.  ``None`` when nothing was propagated or the run has no
+    grant; also ``None``, after a one-time warning, when the history lacks the
+    run's own start event, so the call fails closed.
+    """
+    history = ctx.get_propagated_history()
+    if history is None:
+        return None
+    instance_id = ctx.workflow_id
+    for event in history.get_events_by_instance_id(instance_id):
+        if not event.HasField("executionStarted"):
+            continue
+        started = event.executionStarted
+        if started.workflowInstance.instanceId not in ("", instance_id):
+            continue
+        grant = started.tags.get(SESSION_GRANT_TAG, "")
+        if not grant:
+            return None
+        execution_id = started.workflowInstance.executionId.value
+        if execution_id:
+            return WorkflowSession(grant=grant, execution_id=execution_id)
+        break
+    _warn_missing_start_event()
+    return None
+
+
+@contextmanager
+def workflow_session(ctx: Any) -> Iterator[Optional[WorkflowSession]]:
+    """Make the run's session current for an activity body.
+
+    Always sets the contextvar (to ``None`` without a session), so a pooled
+    thread never keeps an earlier activity's session, and resets it in
+    ``finally``.
+    """
+    token = _current_session.set(session_from_activity(ctx))
+    try:
+        yield _current_session.get()
+    finally:
+        _current_session.reset(token)
+
+
+def with_workflow_session(fn: _F) -> _F:
+    """Run activity ``fn(ctx, ...)`` under :func:`workflow_session`."""
+
+    @functools.wraps(fn)
+    def wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:
+        with workflow_session(ctx):
+            return fn(ctx, *args, **kwargs)
+
+    return cast(_F, wrapper)
+
+
+@dataclass(frozen=True)
+class SessionErrorMapping:
+    """``tool_error`` for the model; ``activity_failure`` to raise, never retried."""
+
+    tool_error: str
+    activity_failure: NonRetryableError
+
+
+def map_session_error(exc: WorkflowSessionError) -> SessionErrorMapping:
+    """Map a session refusal; retrying cannot help, the grant is fixed for the run."""
+    failure = NonRetryableError(f"{type(exc).__name__}: {exc}")
+    failure.__cause__ = exc
+    return SessionErrorMapping(tool_error=exc.tool_message, activity_failure=failure)

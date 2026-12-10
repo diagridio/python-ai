@@ -16,15 +16,15 @@ stateless request, so the caller's token has to ride on it explicitly::
     async with streamable_http_client(MCP_URL, http_client=client) as (read, write, _):
         ...
 
-The header is read from the contextvar at *send* time rather than baked in at
-construction, which is what makes one long-lived client safe to share:
-concurrent requests each carry their own caller's token.
+Credentials come from :class:`diagrid.identity.auth.DiagridIdentityAuth`:
+the workflow session inside a session activity, else the caller's token. They
+are read at *send* time rather than baked in at construction, which is what
+makes one long-lived client safe to share: concurrent requests each carry
+their own caller's credential.
 
-The token only ever goes to the origin the caller addressed; a redirect away
-from it drops the header.  Past that the client is as wide as you make it, so
-call third-party APIs with a plain ``httpx2`` client instead, and note that
-``X-Diagrid-User-Token`` is not a header name log scrubbers and tracing SDKs
-redact by default.
+Credentials only go to the app's own sidecar, and a redirect away from the
+origin first called drops them. Note that these header names are not ones log
+scrubbers and tracing SDKs redact by default.
 
 On mcp 1.x a type checker rejects ``http_client=``: it is annotated
 ``httpx.AsyncClient`` there, where 2.x uses ``httpx2``.
@@ -37,10 +37,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx2
 
-from diagrid.identity.outbound import (
-    USER_TOKEN_HEADER,
-    _outbound_identity_headers,
+from diagrid.identity.auth import (
+    CREDENTIAL_HEADERS,
+    DiagridIdentityAuth,
+    _set_credentials,
 )
+from diagrid.identity.workflow import _current_workflow_session
 
 logger = logging.getLogger(__name__)
 
@@ -64,26 +66,22 @@ __all__ = [
 
 
 def attach_identity_headers(request: httpx2.Request) -> None:
-    """Set the caller's identity headers on *request*, in place.
+    """Set the caller's credential headers on *request*, in place.
 
     An httpx2 ``request`` event hook for a synchronous client — use it when
     you already own a client you cannot replace::
 
         httpx2.Client(event_hooks={"request": [attach_identity_headers]})
 
-    The header is cleared first, so a request never carries an identity the
+    Makes the same choice as :class:`DiagridIdentityAuth`. The credential
+    headers are cleared first, so a request never carries an identity the
     current context does not hold, whatever set it.
     """
-    request.headers.pop(USER_TOKEN_HEADER, None)
     if not _is_original_origin(request):
+        _strip_credentials(request)
         logger.debug("identity withheld: %s is not the origin called", request.url)
         return
-    headers = _outbound_identity_headers()
-    if not headers:
-        logger.debug("no inbound user context; calling %s unauthenticated", request.url)
-        return
-    for name, value in headers.items():
-        request.headers[name] = value
+    _set_credentials(request, _current_workflow_session(), None)
 
 
 async def attach_identity_headers_async(request: httpx2.Request) -> None:
@@ -94,18 +92,42 @@ async def attach_identity_headers_async(request: httpx2.Request) -> None:
     attach_identity_headers(request)
 
 
+def _strip_off_origin(request: httpx2.Request) -> None:
+    """Per-hop hook: httpx2 runs auth once and copies its headers onto every
+    redirect hop, so drop the credentials on a hop that leaves the origin."""
+    if not _is_original_origin(request):
+        _strip_credentials(request)
+
+
+async def _strip_off_origin_async(request: httpx2.Request) -> None:
+    _strip_off_origin(request)
+
+
+def _strip_credentials(request: httpx2.Request) -> None:
+    for name in CREDENTIAL_HEADERS:
+        request.headers.pop(name, None)
+
+
+def _identity_auth(auth: Any) -> DiagridIdentityAuth:
+    """Refuse any other ``auth``: it would silently replace the identity."""
+    if auth is not None and not isinstance(auth, DiagridIdentityAuth):
+        raise TypeError("auth must be a DiagridIdentityAuth")
+    return auth or DiagridIdentityAuth()
+
+
 def AsyncClient(**kwargs: Any) -> httpx2.AsyncClient:
     """An ``httpx2.AsyncClient`` that carries the calling user's identity.
 
-    Takes every ``httpx2.AsyncClient`` keyword argument.  Caller-supplied
-    ``event_hooks`` are kept; the identity hook runs last, so it wins over a
-    request hook setting the same header.
+    Takes every ``httpx2.AsyncClient`` keyword argument; ``auth`` may only be
+    a :class:`DiagridIdentityAuth`, such as a bound one for a client used from
+    another thread.  Caller-supplied ``event_hooks`` are kept.
 
     A function returning a plain ``httpx2.AsyncClient``, not a subclass.
     """
     return httpx2.AsyncClient(
+        auth=_identity_auth(kwargs.pop("auth", None)),
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), attach_identity_headers_async
+            kwargs.pop("event_hooks", None), _strip_off_origin_async
         ),
         **kwargs,
     )
@@ -117,8 +139,9 @@ def Client(**kwargs: Any) -> httpx2.Client:
     See :func:`AsyncClient`.
     """
     return httpx2.Client(
+        auth=_identity_auth(kwargs.pop("auth", None)),
         event_hooks=_with_identity_hook(
-            kwargs.pop("event_hooks", None), attach_identity_headers
+            kwargs.pop("event_hooks", None), _strip_off_origin
         ),
         **kwargs,
     )
@@ -129,7 +152,7 @@ def _is_original_origin(request: httpx2.Request) -> bool:
 
     The hook reruns on every redirect hop, and httpx2 strips only
     ``Authorization`` when a hop leaves the origin — so without this a
-    redirect from the MCP proxy would hand the OBO token to whatever host it
+    redirect from the sidecar would hand the credential to whatever host it
     names.  Mirrors httpx2's own rule, allowing only a same-host upgrade from
     HTTP on port 80 to HTTPS on port 443.
     """
