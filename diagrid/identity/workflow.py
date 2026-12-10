@@ -14,6 +14,7 @@ Child runs get no grant, and an activity never falls back to an ancestor's.
 from __future__ import annotations
 
 import functools
+import inspect
 import logging
 import os
 import threading
@@ -145,7 +146,15 @@ def workflow_session(ctx: Any) -> Iterator[Optional[WorkflowSession]]:
 
 
 def with_workflow_session(fn: _F) -> _F:
-    """Run activity ``fn(ctx, ...)`` under :func:`workflow_session`."""
+    """Run activity ``fn(ctx, ...)``, sync or async, under :func:`workflow_session`."""
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def async_wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:
+            with workflow_session(ctx):
+                return await fn(ctx, *args, **kwargs)
+
+        return cast(_F, async_wrapper)
 
     @functools.wraps(fn)
     def wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:

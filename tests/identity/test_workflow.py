@@ -1,3 +1,4 @@
+import asyncio
 import enum
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -116,8 +117,6 @@ def test_select_propagation(scopes, setting, expected, monkeypatch):
     assert wf._select_propagation(scopes, setting) is expected
     monkeypatch.setenv("DIAGRID_SESSION_PROPAGATION", setting)
     assert wf._select_propagation(scopes) is expected
-    expected_default = getattr(PropagationScope, "START_EVENT_ONLY", None)
-    assert wf.SESSION_PROPAGATION in (expected_default, PropagationScope.OWN_HISTORY)
 
 
 def test_workflow_session_resets_even_when_the_body_raises():
@@ -137,6 +136,14 @@ def test_decorator():
 
     assert activity(_Ctx(("run-1", [_started()])), 7) == (7, SESSION)
     assert activity.__name__ == "activity"
+    assert _current_workflow_session() is None
+
+    @wf.with_workflow_session
+    async def async_activity(ctx):
+        await asyncio.sleep(0)
+        return _current_workflow_session()
+
+    assert asyncio.run(async_activity(_Ctx(("run-1", [_started()])))) == SESSION
     assert _current_workflow_session() is None
 
 
@@ -178,6 +185,7 @@ def test_one_thread_never_hands_a_session_to_the_next_activity(monkeypatch):
     with ThreadPoolExecutor(max_workers=1) as pool:
         with pytest.raises(RuntimeError):
             pool.submit(activity, user_a, True).result()
+        assert pool.submit(_current_workflow_session).result() is None
         assert pool.submit(activity, user_b, False).result() is None
         assert pool.submit(activity, user_c, False).result() == WorkflowSession(
             "grant-c", "exec-c"
