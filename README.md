@@ -234,13 +234,6 @@ session, for a client whose requests go out on another thread.
 `workflow_session_headers(url)` returns the same headers as a dict, empty when
 `url` is not the sidecar.
 
-`raise_for_session_error(response)` raises a `diagrid.identity.errors.WorkflowSessionError`
-when the sidecar refuses a session: `SessionExpiredError` (401), `SessionInvalidError`
-(403 `workflow.no_session`), `SessionForwardUnsupportedError` (403
-`workflow.forward_unsupported`) or `SessionInsufficientScopeError` (403,
-`error="insufficient_scope"`). `diagrid.identity.workflow.map_session_error(exc)`
-gives a `tool_error` for the model and a non-retryable `activity_failure` to raise.
-
 ### `OAuthConfig`
 
 | Field | Type | Default | Meaning |

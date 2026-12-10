@@ -6,11 +6,9 @@ import httpx2
 import pytest
 from dapr.ext.workflow import PropagatedHistory, PropagationScope
 from dapr.ext.workflow._durabletask.internal import protos as pb
-from dapr.ext.workflow._durabletask.task import NonRetryableError
 
 import diagrid.identity.workflow as wf
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
-from diagrid.identity.errors import SessionExpiredError
 from diagrid.identity.http import Client
 from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
 
@@ -146,14 +144,6 @@ def test_repr_redacts_the_grant_and_session_is_frozen():
     assert GRANT not in repr(SESSION) and GRANT not in str(SESSION)
     with pytest.raises(AttributeError):
         SESSION.grant = "other"  # type: ignore[misc]
-
-
-def test_map_session_error():
-    exc = SessionExpiredError()
-    mapping = wf.map_session_error(exc)
-    assert mapping.tool_error == exc.tool_message
-    assert isinstance(mapping.activity_failure, NonRetryableError)
-    assert mapping.activity_failure.__cause__ is exc
 
 
 def test_one_thread_never_hands_a_session_to_the_next_activity(monkeypatch):

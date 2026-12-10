@@ -12,21 +12,12 @@ caller's ``X-Diagrid-User-Token``; else nothing.  They only go to the sidecar:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from typing import Dict, Generator, Optional, Type, Union
+from typing import Dict, Generator, Optional, Union
 
 import httpx2
 
-from diagrid.identity.errors import (
-    SessionExpiredError,
-    SessionForwardUnsupportedError,
-    SessionInsufficientScopeError,
-    SessionInvalidError,
-    WorkflowSessionError,
-    WorkflowSessionErrorCodes,
-)
 from diagrid.identity.outbound import USER_TOKEN_HEADER, _outbound_identity_headers
 from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
 
@@ -39,8 +30,6 @@ _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 __all__ = [
     "DiagridIdentityAuth",
-    "raise_for_session_error",
-    "session_error_from_response",
     "workflow_session_headers",
 ]
 
@@ -116,42 +105,3 @@ class DiagridIdentityAuth(httpx2.Auth):
         session = self._session or _current_workflow_session()
         _set_credentials(request, session, self._sidecar_url)
         yield request
-
-
-_FORBIDDEN_BY_CODE: Dict[str, Type[WorkflowSessionError]] = {
-    WorkflowSessionErrorCodes.NO_SESSION: SessionInvalidError,
-    WorkflowSessionErrorCodes.FORWARD_UNSUPPORTED: SessionForwardUnsupportedError,
-}
-
-
-def session_error_from_response(
-    response: httpx2.Response,
-) -> Optional[WorkflowSessionError]:
-    """The session error a (read) response stands for, or ``None``.
-
-    Only responses to requests that carried a session map; everything else
-    passes through.
-    """
-    if SESSION_HEADER not in response.request.headers:
-        return None
-    if response.status_code == 401:
-        return SessionExpiredError()
-    if response.status_code != 403:
-        return None
-    try:
-        body = json.loads(response.content or b"null")
-    except ValueError:
-        body = None
-    code = body.get("error") if isinstance(body, dict) else None
-    if isinstance(code, str) and code in _FORBIDDEN_BY_CODE:
-        return _FORBIDDEN_BY_CODE[code]()
-    if 'error="insufficient_scope"' in response.headers.get("WWW-Authenticate", ""):
-        return SessionInsufficientScopeError()
-    return None
-
-
-def raise_for_session_error(response: httpx2.Response) -> None:
-    """Raise the :class:`WorkflowSessionError` *response* stands for, if any."""
-    error = session_error_from_response(response)
-    if error is not None:
-        raise error

@@ -1,18 +1,14 @@
 import asyncio
-import json
 import logging
 import threading
 
 import httpx2
 import pytest
 
-from diagrid.identity import errors
 from diagrid.identity.auth import (
     EXECUTION_HEADER,
     SESSION_HEADER,
     DiagridIdentityAuth,
-    raise_for_session_error,
-    session_error_from_response,
     workflow_session_headers,
 )
 from diagrid.identity.http import AsyncClient, Client
@@ -180,43 +176,3 @@ def test_grant_is_never_logged(caplog):
         _sent(DiagridIdentityAuth())
         _sent(DiagridIdentityAuth(), url="https://evil.example/x")
     assert GRANT not in caplog.text
-
-
-def _response(status, body=None, headers=None, session=True):
-    request = httpx2.Request(
-        "GET", SIDECAR, headers={SESSION_HEADER: GRANT} if session else {}
-    )
-    content = json.dumps(body).encode() if body is not None else b""
-    return httpx2.Response(status, content=content, headers=headers, request=request)
-
-
-SCOPE = {"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="mcp.call"'}
-
-
-@pytest.mark.parametrize(
-    ("response", "expected"),
-    [
-        (_response(401), errors.SessionExpiredError),
-        (_response(403, {"error": "workflow.no_session"}), errors.SessionInvalidError),
-        (
-            _response(403, {"error": "workflow.forward_unsupported"}),
-            errors.SessionForwardUnsupportedError,
-        ),
-        (_response(403, headers=SCOPE), errors.SessionInsufficientScopeError),
-        (_response(500), None),
-        (_response(403), None),
-        (_response(403, {"error": "oauth.missing_scope"}), None),
-        (_response(403, headers={"WWW-Authenticate": 'Bearer error="invalid"'}), None),
-        (_response(401, session=False), None),
-    ],
-)
-def test_session_errors(response, expected):
-    error = session_error_from_response(response)
-    if expected is None:
-        assert error is None
-        raise_for_session_error(response)
-        return
-    assert type(error) is expected and error.status_code == response.status_code
-    with pytest.raises(expected) as raised:
-        raise_for_session_error(response)
-    assert GRANT not in str(raised.value)

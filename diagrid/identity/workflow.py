@@ -23,9 +23,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from dapr.ext.workflow import PropagationScope
-from dapr.ext.workflow._durabletask.task import NonRetryableError
-
-from diagrid.identity.errors import WorkflowSessionError
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +34,7 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 __all__ = [
     "SESSION_PROPAGATION",
-    "SessionErrorMapping",
     "WorkflowSession",
-    "map_session_error",
     "session_from_activity",
     "with_workflow_session",
     "workflow_session",
@@ -158,18 +153,3 @@ def with_workflow_session(fn: _F) -> _F:
             return fn(ctx, *args, **kwargs)
 
     return cast(_F, wrapper)
-
-
-@dataclass(frozen=True)
-class SessionErrorMapping:
-    """``tool_error`` for the model; ``activity_failure`` to raise, never retried."""
-
-    tool_error: str
-    activity_failure: NonRetryableError
-
-
-def map_session_error(exc: WorkflowSessionError) -> SessionErrorMapping:
-    """Map a session refusal; retrying cannot help, the grant is fixed for the run."""
-    failure = NonRetryableError(f"{type(exc).__name__}: {exc}")
-    failure.__cause__ = exc
-    return SessionErrorMapping(tool_error=exc.tool_message, activity_failure=failure)
