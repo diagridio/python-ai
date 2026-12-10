@@ -256,7 +256,7 @@ class TestRedirects:
         ("called", "location", "forwarded"),
         [
             ("https://mcp.invalid/call", "https://mcp.invalid/call/", True),
-            ("http://mcp.invalid/call", "https://mcp.invalid/call", True),
+            ("http://mcp.invalid/call", "https://mcp.invalid/call", False),
             ("https://mcp.invalid/call", "https://evil.example/steal", False),
             ("https://mcp.invalid/call", "https://mcp.invalid:9999/steal", False),
             ("http://mcp.invalid:8080/call", "https://mcp.invalid:9999/steal", False),

@@ -52,9 +52,6 @@ _REQUEST_EVENT_HOOK = "request"
 # origin stamped on the first hop survives to be compared against later ones.
 _ORIGIN_EXTENSION = "diagrid_identity_origin"
 
-_HTTP_DEFAULT_PORT = 80
-_HTTPS_DEFAULT_PORT = 443
-
 _EventHook = Callable[..., Any]
 
 __all__ = [
@@ -178,21 +175,12 @@ def _is_original_origin(request: httpx2.Request) -> bool:
     The hook reruns on every redirect hop, and httpx2 strips only
     ``Authorization`` when a hop leaves the origin — so without this a
     redirect from the sidecar would hand the credential to whatever host it
-    names.  Mirrors httpx2's own rule, allowing only a same-host upgrade from
-    HTTP on port 80 to HTTPS on port 443.
+    names.  Scheme, host and port must all match: unlike httpx2, an upgrade
+    from HTTP to HTTPS counts as a different origin.
     """
     origin = request.url.origin
-    original = request.extensions.get(_ORIGIN_EXTENSION)
-    if original is None:
-        request.extensions[_ORIGIN_EXTENSION] = origin
-        return True
-    return origin == original or (
-        origin.host == original.host
-        and original.scheme == "http"
-        and original.port == _HTTP_DEFAULT_PORT
-        and origin.scheme == "https"
-        and origin.port == _HTTPS_DEFAULT_PORT
-    )
+    original = request.extensions.setdefault(_ORIGIN_EXTENSION, origin)
+    return bool(origin == original)
 
 
 def _with_identity_hook(
