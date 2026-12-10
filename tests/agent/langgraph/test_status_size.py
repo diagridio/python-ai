@@ -68,12 +68,14 @@ class TestStatusSize(_RunnerTestCase):
         self.assertEqual(units_of(status)[0], (0, "node0"))
 
 
-def _long_node_graph() -> Any:
+def _long_node_graph(window: List[float]) -> Any:
     def talk(s: _S) -> dict:
+        window.append(time.monotonic())
         write = get_stream_writer()
         for i in range(40):
             write({"tick": i})
             time.sleep(0.02)
+        window.append(time.monotonic())
         return {"log": ["talk"]}
 
     g = StateGraph(_S)
@@ -94,7 +96,8 @@ class TestStatusReads(_RunnerTestCase):
             calls.append(time.monotonic())
             return real(client, wf)
 
-        runner = log_runner(_long_node_graph(), "status-reads")
+        window: List[float] = []
+        runner = log_runner(_long_node_graph(window), "status-reads")
         http = TestClient(serve_app(runner))
         with mock.patch.object(runner_module, "custom_status", counting):
             got = frames(
@@ -104,8 +107,12 @@ class TestStatusReads(_RunnerTestCase):
                 ).text
             )
         self.assertEqual(len([e for _, e, _ in got if e == "custom"]), 40)
+        # Until the node starts, every poll reads the status to find it; how
+        # long that takes depends on the machine, so count only the node's run.
+        start, end = window
+        during = [t for t in calls if start <= t <= end]
         # ~0.8 s of streaming at a 10 ms read interval: about 80 polls
-        self.assertLess(len(calls), 30, len(calls))
+        self.assertLess(len(during), 30, (len(during), len(calls)))
 
 
 def _loop_then_ask() -> Any:
