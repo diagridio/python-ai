@@ -48,6 +48,7 @@ class _Ctx:
 @pytest.fixture(autouse=True)
 def reset_warning(monkeypatch):
     monkeypatch.setattr(wf, "_missing_start_warned", False)
+    monkeypatch.setattr(wf, "_missing_execution_warned", False)
 
 
 @pytest.mark.parametrize(
@@ -82,9 +83,8 @@ def test_session_from_activity(ctx, expected, caplog):
         _Ctx(),
         _Ctx(("run-1", [_scheduled()])),
         _Ctx(("other-run", [_started("other-run")])),
-        _Ctx(("run-1", [_started(execution="")])),
     ],
-    ids=["empty", "no-start-event", "only-another-run", "no-execution-id"],
+    ids=["empty", "no-start-event", "only-another-run"],
 )
 def test_missing_own_start_event_warns_once(ctx, caplog):
     with caplog.at_level(logging.WARNING, logger=wf.__name__):
@@ -92,6 +92,17 @@ def test_missing_own_start_event_warns_once(ctx, caplog):
         assert wf.session_from_activity(ctx) is None
     assert len(caplog.records) == 1
     assert "DIAGRID_SESSION_PROPAGATION=own_history" in caplog.text
+    assert GRANT not in caplog.text
+
+
+def test_missing_execution_id_warns_once_without_scope_advice(caplog):
+    ctx = _Ctx(("run-1", [_started(execution="")]))
+    with caplog.at_level(logging.WARNING, logger=wf.__name__):
+        assert wf.session_from_activity(ctx) is None
+        assert wf.session_from_activity(ctx) is None
+    assert len(caplog.records) == 1
+    assert "no execution ID" in caplog.text
+    assert "DIAGRID_SESSION_PROPAGATION" not in caplog.text
     assert GRANT not in caplog.text
 
 

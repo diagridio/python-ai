@@ -79,6 +79,7 @@ _current_session: ContextVar[Optional[WorkflowSession]] = ContextVar(
     "_current_workflow_session", default=None
 )
 _missing_start_warned = False
+_missing_execution_warned = False
 _warn_lock = threading.Lock()
 
 
@@ -102,6 +103,18 @@ def _warn_missing_start_event() -> None:
     )
 
 
+def _warn_missing_execution_id() -> None:
+    global _missing_execution_warned
+    with _warn_lock:
+        if _missing_execution_warned:
+            return
+        _missing_execution_warned = True
+    logger.warning(
+        "an activity's run start event carries a session grant but no execution "
+        "ID, so it runs without a workflow session"
+    )
+
+
 def session_from_activity(ctx: Any) -> Optional[WorkflowSession]:
     """Read the run's session from an activity's propagated history.
 
@@ -109,7 +122,8 @@ def session_from_activity(ctx: Any) -> Optional[WorkflowSession]:
     ``ctx.workflow_id``, whether that chunk holds just the start event or the
     run's full history.  ``None`` when nothing was propagated or the run has no
     grant; also ``None``, after a one-time warning, when the history lacks the
-    run's own start event, so the call fails closed.
+    run's own start event or that event has a grant but no execution ID, so the
+    call fails closed.
     """
     history = ctx.get_propagated_history()
     if history is None:
@@ -127,7 +141,8 @@ def session_from_activity(ctx: Any) -> Optional[WorkflowSession]:
         execution_id = started.workflowInstance.executionId.value
         if execution_id:
             return WorkflowSession(grant=grant, execution_id=execution_id)
-        break
+        _warn_missing_execution_id()
+        return None
     _warn_missing_start_event()
     return None
 
