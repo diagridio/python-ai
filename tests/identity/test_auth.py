@@ -220,7 +220,8 @@ def test_withholding_a_credential_warns_once(caplog):
             _sent(DiagridIdentityAuth(), url=url)
     assert [r.getMessage() for r in caplog.records] == [
         "credentials withheld from https://evil.example:443: only the sidecar,"
-        " called directly, gets them; pass sidecar_url to name the sidecar"
+        " called directly, gets them; call other services through it with"
+        " service invocation"
     ]
 
 

@@ -134,7 +134,7 @@ def _set_credentials(
         logger.debug("credentials withheld from %s", target)
         _warn_once(
             "credentials withheld from %s: only the sidecar, called directly,"
-            " gets them; pass sidecar_url to name the sidecar",
+            " gets them; call other services through it with service invocation",
             target,
         )
 
