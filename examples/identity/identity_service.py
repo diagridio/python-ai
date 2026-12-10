@@ -77,7 +77,7 @@ def sidecar_url() -> str:
 
 def downstream_url() -> str:
     """The downstream app's `/whoami`, addressed through service invocation."""
-    app_id = os.environ.get("DOWNSTREAM_APP_ID", DEFAULT_DOWNSTREAM_APP_ID)
+    app_id = os.environ.get("DOWNSTREAM_APP_ID") or DEFAULT_DOWNSTREAM_APP_ID
     return f"{sidecar_url()}/v1.0/invoke/{app_id}/method/{DOWNSTREAM_METHOD}"
 
 
