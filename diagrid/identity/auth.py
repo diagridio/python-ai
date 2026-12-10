@@ -53,14 +53,14 @@ def _credential_headers(session: Optional[WorkflowSession]) -> Dict[str, str]:
 
 
 def workflow_session_headers(
-    url: Union[str, httpx2.URL, None] = None, *, sidecar_url: Optional[str] = None
+    url: Union[str, httpx2.URL], *, sidecar_url: Optional[str] = None
 ) -> Dict[str, str]:
-    """The headers :class:`DiagridIdentityAuth` would send, for plain-header clients.
+    """The headers :class:`DiagridIdentityAuth` would send to *url*.
 
-    Use them only on calls to the sidecar; given a *url* that is not the
-    sidecar, returns an empty dict.
+    For plain-header clients.  Returns an empty dict when *url* is not the
+    sidecar, so pass the URL the headers will actually be sent to.
     """
-    if url is not None and not _is_sidecar(url, sidecar_url):
+    if not _is_sidecar(url, sidecar_url):
         return {}
     return _credential_headers(_current_workflow_session())
 

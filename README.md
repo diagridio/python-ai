@@ -230,8 +230,8 @@ Each request carries one credential: `x-diagrid-workflow-session` and
 makes that choice; pass it as `auth=` to any `httpx2` client. Unbound, it reads the
 context per request and is safe to share; `DiagridIdentityAuth(session)` binds one
 session, for a client whose requests go out on another thread.
-`workflow_session_headers(url, sidecar_url=None)` returns the same headers as a dict:
-empty when `url` is not the sidecar, and unchecked when you pass no `url`.
+`workflow_session_headers(url, sidecar_url=None)` returns the same headers as a dict
+for the URL you will send them to; it is empty when `url` is not the sidecar.
 
 ### `OAuthConfig`
 

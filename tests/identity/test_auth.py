@@ -73,8 +73,7 @@ def test_header_choice(token, session, expected):
     _current_session.set(session)
     stale = {USER_TOKEN_HEADER: "Bearer stale", SESSION_HEADER: "spoofed"}
     assert _sent(DiagridIdentityAuth(), headers=stale) == expected
-    assert workflow_session_headers() == {k: v for k, v in expected.items() if v}
-    assert workflow_session_headers(SIDECAR) == workflow_session_headers()
+    assert workflow_session_headers(SIDECAR) == {k: v for k, v in expected.items() if v}
     assert workflow_session_headers("https://evil.example/x") == {}
 
 
