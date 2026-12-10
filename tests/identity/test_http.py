@@ -576,6 +576,26 @@ class TestCredentialsChosenAtSend:
         assert seen == [("mcp.invalid", "Bearer tok")]
         assert closed == [True]
 
+    def test_the_callers_async_transport_is_wrapped_and_closed_not_replaced(self):
+        closed = []
+
+        class Recording(httpx2.MockTransport):
+            async def aclose(self):
+                closed.append(True)
+
+        seen = []
+        transport = Recording(_host_and_token_transport(seen).handler)
+
+        async def body():
+            async with AsyncClient(transport=transport, base_url=BASE_URL) as client:
+                await client.get("/call")
+
+        set_current_token("tok")
+        asyncio.run(body())
+
+        assert seen == [("mcp.invalid", "Bearer tok")]
+        assert closed == [True]
+
 
 class TestHooksOnCallerOwnedClients:
     def test_sync_hook(self):
