@@ -14,6 +14,7 @@ from diagrid.identity.auth import SESSION_HEADER, DiagridIdentityAuth
 from diagrid.identity.http import (
     AsyncClient,
     Client,
+    _IdentityTransport,
     attach_identity_headers,
     attach_identity_headers_async,
     identity_hook,
@@ -551,6 +552,13 @@ class TestCredentialsChosenAtSend:
         asyncio.run(body())
 
         assert other == [("other.invalid", None)]
+
+    def test_a_proxy_transport_is_wrapped_too(self):
+        with Client(proxy="http://proxy.invalid:8080") as client:
+            proxies = [t for t in client._mounts.values() if t is not None]
+            assert proxies
+            assert all(isinstance(t, _IdentityTransport) for t in proxies)
+            assert isinstance(client._transport, _IdentityTransport)
 
     def test_the_callers_transport_is_wrapped_and_closed_not_replaced(self):
         closed = []
