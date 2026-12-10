@@ -26,17 +26,32 @@ Three things follow from those two lines:
 - **Reading the caller** — `GET /whoami` calls `verified_user(request)`, the typed
   accessor, and returns `subject`, `tenant`, `scopes` and `hasRead`
   (`user.has_scope("read")`).
-- **Outbound propagation** — `GET /downstream` makes one GET to `$DOWNSTREAM_URL`
-  (default `http://localhost:8081/whoami`) through
-  `diagrid.identity.http.AsyncClient`, which attaches the caller's identity headers
-  at send time so the callee verifies the same user. Credentials only go to the
-  sidecar's origin, so the client passes `auth=DiagridIdentityAuth(sidecar_url=...)`
-  naming `$DOWNSTREAM_URL`; point it at the sidecar in a real deployment. It returns
+- **Outbound propagation** — `GET /downstream` calls the `whoami` method of the app
+  named by `$DOWNSTREAM_APP_ID` (default `identity-downstream`) through the app's own
+  sidecar, with Dapr service invocation:
+  `<sidecar>/v1.0/invoke/<app-id>/method/whoami`. The sidecar is found the same way
+  the SDK finds it, from `DAPR_HTTP_ENDPOINT` or `DAPR_RUNTIME_HOST` and
+  `DAPR_HTTP_PORT`. The call goes out on `diagrid.identity.http.AsyncClient`, which
+  attaches the caller's identity at send time. It returns
   `{"downstream": "<the raw body>"}`, or 502 `{"error": "downstream_unreachable"}`
-  if the call fails. The client is built **once**, in the app's `lifespan`, and shared
+  if the sidecar cannot be reached. The client is built **once**, in the app's `lifespan`, and shared
   by every request: the token is read from the request context at send time rather
   than baked in at construction, so concurrent callers each carry their own identity.
   Building one per request would throw away the connection pool for nothing.
+
+### Why the call goes through the sidecar
+
+The identity client only sends the caller's credential to the app's own sidecar. A
+call made straight to another host goes out without it, on purpose: a raw user
+token handed to an arbitrary host can be replayed anywhere that trusts it. Service
+invocation is how the call reaches the other app instead. The sidecar receives the
+caller's token, exchanges it on the caller's behalf for a token minted for the
+downstream app, and forwards that. The downstream service verifies the same user,
+but never sees the token the user presented to this one.
+
+Do not point `DiagridIdentityAuth(sidecar_url=...)` at the downstream service to get
+around this — that sends the raw user token straight to it. `sidecar_url` (or
+`DAPR_HTTP_ENDPOINT`) is only for naming a sidecar that is not at the Dapr default.
 
 ## Run it
 
@@ -56,12 +71,23 @@ cd examples/identity
 python3 identity_service.py
 ```
 
-It listens on `http://127.0.0.1:8080`. Run it behind a Catalyst sidecar so inbound
-requests carry a real token and the middleware can discover its coordinates:
+It listens on `http://127.0.0.1:8080`, or on `$APP_PORT` when set. Run it behind a
+Catalyst sidecar so inbound requests carry a real token and the middleware can
+discover its coordinates. To see `/downstream` work, run two copies, each with its
+own app ID: one as the downstream app the other calls through its sidecar.
 
 ```bash
-diagrid dev run -- python3 identity_service.py
+# The downstream app, whose /whoami the caller invokes
+APP_PORT=8081 diagrid dev run --id identity-downstream --app-port 8081 \
+  -- python3 identity_service.py
+
+# The caller, in a second terminal
+diagrid dev run --id identity-caller --app-port 8080 -- python3 identity_service.py
 ```
+
+Set `DOWNSTREAM_APP_ID` on the caller if the downstream app has another ID. The
+example sends `DAPR_API_TOKEN`, when set, as `dapr-api-token`, which a
+Catalyst-hosted sidecar requires.
 
 `diagrid dev run` is what supplies the identity coordinates. A plain `dapr run`
 sidecar will not do: an OSS Dapr sidecar publishes no `identity` block on
@@ -107,7 +133,7 @@ curl -s http://127.0.0.1:8080/whoami -H "X-Diagrid-User-Token: Bearer $EXPIRED"
 401 {"error":"oauth.expired"}
 ```
 
-And if the downstream service is not up:
+And if the sidecar cannot be reached:
 
 ```bash
 curl -s http://127.0.0.1:8080/downstream -H "X-Diagrid-User-Token: Bearer $TOKEN"

@@ -182,12 +182,17 @@ sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
 `http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
 `auth=DiagridIdentityAuth(sidecar_url=...)` to the client to name it yourself.
 
-> **Upgrading:** earlier releases of `Client()`, `AsyncClient()` and the
-> `attach_identity_headers` hooks sent the user token to every URL the client called.
-> They now send it only to the sidecar, so a call made straight to another host goes
-> out without it. Route those calls through the sidecar. To name a sidecar that is not at
-> the Dapr default, set `DAPR_HTTP_ENDPOINT`, or pass `DiagridIdentityAuth(sidecar_url=...)`
-> to the client or use `identity_hook(sidecar_url)` as the hook.
+> **Breaking change:** earlier releases of `Client()`, `AsyncClient()` and the
+> `attach_identity_headers` hooks sent the user token, and the workflow session grant,
+> to every URL the client called. They now send them only to the app's own sidecar, so
+> a call made straight to another host goes out without them. Route a call to another
+> service through the sidecar with service invocation
+> (`<sidecar>/v1.0/invoke/<app-id>/method/<method>`): the sidecar exchanges the
+> caller's token for one minted for that service, which never sees the raw user token.
+> Do not point `sidecar_url` at the other service to get around this.
+> `DAPR_HTTP_ENDPOINT`, `DiagridIdentityAuth(sidecar_url=...)` and
+> `identity_hook(sidecar_url)` are only for naming a sidecar that is not at the Dapr
+> default. [`examples/identity`](https://github.com/diagridio/python-ai/tree/main/examples/identity) shows the pattern.
 
 For a client you cannot replace, install the same behaviour as a request hook:
 

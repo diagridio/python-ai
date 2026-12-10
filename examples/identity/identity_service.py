@@ -11,6 +11,11 @@ it verifies the caller's Catalyst user token before any handler runs, it hands
 the handler a typed `VerifiedUser`, and it puts that same caller's identity
 back on the outbound call the handler makes.
 
+The outbound call goes through the app's own sidecar, using Dapr service
+invocation.  The SDK only sends the caller's credential to the sidecar, and
+the sidecar exchanges it for a token minted for the downstream app, so the
+downstream service never sees the user's raw token.
+
 Prerequisites:
     1. Required packages: uv sync --all-packages --extra identity
     2. An ASGI server: uv pip install uvicorn
@@ -19,8 +24,11 @@ Prerequisites:
        middleware discovers.  An OSS Dapr sidecar publishes no identity
        block, so `diagrid dev run` is what supplies them.
 
-Run:
-    diagrid dev run -- python3 identity_service.py
+Run (two instances, one calling the other through the sidecar):
+    APP_PORT=8081 diagrid dev run --id identity-downstream --app-port 8081 \
+        -- python3 identity_service.py
+    diagrid dev run --id identity-caller --app-port 8080 \
+        -- python3 identity_service.py
 
 Run it bare (python3 identity_service.py) and a tokenless request is still
 401 oauth.missing_token, while a token-carrying one is 503
@@ -40,14 +48,37 @@ from starlette.routing import Route
 
 from diagrid.identity import OAuthConfig
 from diagrid.identity.asgi import OAuthMiddleware, verified_user
-from diagrid.identity.auth import DiagridIdentityAuth
 from diagrid.identity.http import AsyncClient
 
-DEFAULT_DOWNSTREAM_URL = "http://localhost:8081/whoami"
+API_TOKEN_HEADER = "dapr-api-token"
+DEFAULT_DOWNSTREAM_APP_ID = "identity-downstream"
+DEFAULT_LISTEN_PORT = 8080
+DEFAULT_SIDECAR_HOST = "127.0.0.1"
+DEFAULT_SIDECAR_PORT = "3500"
+DOWNSTREAM_METHOD = "whoami"
 DOWNSTREAM_UNREACHABLE = "downstream_unreachable"
 HTTP_BAD_GATEWAY = 502
 LISTEN_HOST = "127.0.0.1"
-LISTEN_PORT = 8080
+
+
+def sidecar_url() -> str:
+    """The app's own sidecar, read from the Dapr environment.
+
+    The same resolution the identity client uses to decide where credentials
+    may go: `DAPR_HTTP_ENDPOINT`, else `DAPR_RUNTIME_HOST` and `DAPR_HTTP_PORT`.
+    """
+    endpoint = os.environ.get("DAPR_HTTP_ENDPOINT")
+    if endpoint:
+        return endpoint.rstrip("/")
+    host = os.environ.get("DAPR_RUNTIME_HOST") or DEFAULT_SIDECAR_HOST
+    port = os.environ.get("DAPR_HTTP_PORT") or DEFAULT_SIDECAR_PORT
+    return f"http://{host}:{port}"
+
+
+def downstream_url() -> str:
+    """The downstream app's `/whoami`, addressed through service invocation."""
+    app_id = os.environ.get("DOWNSTREAM_APP_ID", DEFAULT_DOWNSTREAM_APP_ID)
+    return f"{sidecar_url()}/v1.0/invoke/{app_id}/method/{DOWNSTREAM_METHOD}"
 
 
 async def whoami(request: Request) -> JSONResponse:
@@ -75,9 +106,8 @@ async def downstream(request: Request) -> JSONResponse:
     reads the caller's token at *send* time rather than at construction.
     """
     client: httpx2.AsyncClient = request.app.state.downstream_client
-    url = os.environ.get("DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL)
     try:
-        response = await client.get(url)
+        response = await client.get(downstream_url())
     except httpx2.HTTPError:
         return JSONResponse(
             {"error": DOWNSTREAM_UNREACHABLE}, status_code=HTTP_BAD_GATEWAY
@@ -89,11 +119,13 @@ async def downstream(request: Request) -> JSONResponse:
 async def lifespan(app: Starlette) -> AsyncIterator[None]:
     """Build the outbound client once, and close it on shutdown.
 
-    Credentials only go to the sidecar's origin, so the downstream service,
-    which stands in for the sidecar here, is named as that origin.
+    Its default auth finds the sidecar from the same Dapr environment as
+    `sidecar_url`, so the caller's credential goes to the sidecar and nowhere
+    else.  A Catalyst-hosted sidecar also wants the project's API token.
     """
-    url = os.environ.get("DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL)
-    async with AsyncClient(auth=DiagridIdentityAuth(sidecar_url=url)) as client:
+    api_token = os.environ.get("DAPR_API_TOKEN")
+    headers = {API_TOKEN_HEADER: api_token} if api_token else {}
+    async with AsyncClient(headers=headers) as client:
         app.state.downstream_client = client
         yield
 
@@ -114,4 +146,5 @@ app.add_middleware(OAuthMiddleware, config=config)
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=LISTEN_HOST, port=LISTEN_PORT)
+    port = int(os.environ.get("APP_PORT") or DEFAULT_LISTEN_PORT)
+    uvicorn.run(app, host=LISTEN_HOST, port=port)
