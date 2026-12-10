@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 SESSION_HEADER = "x-diagrid-workflow-session"
 EXECUTION_HEADER = "x-diagrid-workflow-execution"
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
 
 # httpx2 copies a request's ``extensions`` onto each redirect hop it builds,
 # so an origin stamped on the first hop survives to be compared against later
@@ -51,7 +51,12 @@ def _warn_once(message: str, *args: object) -> None:
 
 
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
-    """Whether *url* has the sidecar's origin; loopback names count as one host."""
+    """Whether *url* has the sidecar's origin.
+
+    ``localhost`` matches either loopback address, but ``127.0.0.1`` and
+    ``::1`` stay distinct: an IPv4 and an IPv6 socket on one port can belong
+    to different processes.
+    """
     if not sidecar_url:
         host = os.environ.get("DAPR_RUNTIME_HOST") or "127.0.0.1"
         port = os.environ.get("DAPR_HTTP_PORT") or "3500"
@@ -60,8 +65,9 @@ def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool
         target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
     except (ValueError, httpx2.InvalidURL):
         return False
+    hosts = {target.host, sidecar.host}
     return (target.scheme, target.port) == (sidecar.scheme, sidecar.port) and (
-        target.host == sidecar.host or {target.host, sidecar.host} <= _LOOPBACK
+        len(hosts) == 1 or ("localhost" in hosts and bool(hosts & _LOOPBACK_IPS))
     )
 
 
@@ -119,10 +125,12 @@ def _set_credentials(
         request.headers.update(credentials)
     elif credentials:
         origin = request.url.origin
+        target = f"{origin.scheme}://{origin.host}:{origin.port}"
+        logger.debug("credentials withheld from %s", target)
         _warn_once(
             "credentials withheld from %s: only the sidecar, called directly,"
             " gets them; pass sidecar_url to name the sidecar",
-            f"{origin.scheme}://{origin.host}:{origin.port}",
+            target,
         )
 
 

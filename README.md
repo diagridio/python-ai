@@ -176,8 +176,9 @@ client = AsyncClient()  # an httpx2.AsyncClient that sends the caller's token
 The token is read from the inbound request context at *send* time, not baked in at
 construction, so one long-lived client is safe to share: concurrent requests each
 carry their own caller's token. The header is cleared before it is set, and it only
-goes to the app's own sidecar — a redirect away from that origin drops it, and the
-first credential withheld logs a warning. The
+goes to the app's own sidecar — a redirect away from that origin drops it. The
+first credential withheld logs a warning, and every one logs at DEBUG. This is a
+change from earlier releases, which sent the token to any URL the client called. The
 sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
 `http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
 `auth=DiagridIdentityAuth(sidecar_url=...)` to the client to name it yourself.
@@ -219,7 +220,9 @@ result = yield ctx.call_activity(call_tool, input=payload, propagation=SESSION_P
 
 - `SESSION_PROPAGATION` is `PropagationScope.START_EVENT_ONLY` when the installed
   Dapr SDK has it, otherwise `OWN_HISTORY`. Set `DIAGRID_SESSION_PROPAGATION=own_history`
-  to force `OWN_HISTORY` on a runtime where the narrower scope misbehaves.
+  to force `OWN_HISTORY` on a runtime where the narrower scope misbehaves. The
+  setting is read once, when `diagrid.identity.workflow` is imported, so set it
+  before that import; changing it later has no effect.
 - `session_from_activity(ctx)` returns the run's `WorkflowSession(grant,
   execution_id)` (its `repr` hides the grant), or `None` when nothing was
   propagated or the run has no grant. A history without the run's own start event

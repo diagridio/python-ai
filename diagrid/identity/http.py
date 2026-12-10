@@ -9,7 +9,7 @@ stateless request, so the caller's credential has to ride on it explicitly::
 
     from mcp.client.streamable_http import streamable_http_client
 
-    from diagrid.identity.auth import _AUTH_EXTENSION, DiagridIdentityAuth
+    from diagrid.identity.auth import DiagridIdentityAuth
     from diagrid.identity.http import AsyncClient
 
     client = AsyncClient(auth=DiagridIdentityAuth(sidecar_url=SIDECAR_URL))
@@ -28,7 +28,7 @@ Credentials go only to the sidecar's origin (``sidecar_url``, else the one
 :mod:`diagrid.identity.auth` reads from the Dapr environment), and only
 while a request stays on the origin first called: they are chosen again on
 every redirect hop, after the caller's own request hooks.  Withholding one
-logs a warning, once per process.  On a client you cannot replace, install
+logs a warning, once per process, and a debug line every time.  On a client you cannot replace, install
 :func:`identity_hook` instead::
 
     httpx2.Client(event_hooks={"request": [identity_hook(sidecar_url=SIDECAR_URL)]})

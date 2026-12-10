@@ -137,6 +137,11 @@ def test_factory_sends_the_identity_auth_that_ran_for_the_request():
     [
         ({}, "http://127.0.0.1:3500/x", True),
         ({}, "http://localhost:3500/x", True),
+        ({}, "http://[::1]:3500/x", False),
+        ({"DAPR_HTTP_ENDPOINT": "http://[::1]:3500"}, "http://[::1]:3500/x", True),
+        ({"DAPR_HTTP_ENDPOINT": "http://[::1]:3500"}, "http://localhost:3500/x", True),
+        ({"DAPR_HTTP_ENDPOINT": "http://[::1]:3500"}, "http://127.0.0.1:3500/x", False),
+        ({"DAPR_RUNTIME_HOST": "localhost"}, "http://[::1]:3500/x", True),
         ({}, "https://127.0.0.1:3500/x", False),
         ({}, "http://mcp.example/x", False),
         ({"DAPR_HTTP_PORT": "3600"}, "http://127.0.0.1:3600/x", True),
@@ -217,6 +222,17 @@ def test_withholding_a_credential_warns_once(caplog):
         "credentials withheld from https://evil.example:443: only the sidecar,"
         " called directly, gets them; pass sidecar_url to name the sidecar"
     ]
+
+
+def test_every_withheld_credential_logs_at_debug(caplog):
+    _current_session.set(SESSION)
+    with caplog.at_level(logging.DEBUG, logger=auth_module.__name__):
+        for _ in range(3):
+            _sent(DiagridIdentityAuth(), url="https://evil.example/x")
+    debug = [r for r in caplog.records if r.levelno == logging.DEBUG]
+    assert [r.getMessage() for r in debug] == [
+        "credentials withheld from https://evil.example:443"
+    ] * 3
 
 
 def test_grant_is_never_logged(caplog):
