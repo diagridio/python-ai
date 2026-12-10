@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import os
 import socket
-import threading
 from typing import Any, Dict, List
 from unittest import mock
 
@@ -63,38 +62,16 @@ def _require_sidecar() -> None:
         pytest.fail(f"no daprd on {host}:{port}; start one as the docstring says")
 
 
-class _Recorder:
-    """What each ``run_tool`` of the run received from the sidecar."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.requests: List[Dict[str, Any]] = []
-        self.histories: List[Dict[str, Any]] = []
-
-    def request(self, req: Any) -> None:
-        if req.name.endswith(".run_tool"):
-            with self._lock:
-                self.requests.append(
-                    {
-                        "request": req.ByteSize(),
-                        "history": req.propagatedHistory.ByteSize(),
-                    }
-                )
-
-    def history(self, ctx: Any) -> None:
-        propagated = ctx.get_propagated_history()
-        events = propagated.events if propagated else []
-        with self._lock:
-            self.histories.append(
-                {
-                    "events": len(events),
-                    "starts": sum(e.HasField("executionStarted") for e in events),
-                    "children": sum(
-                        e.HasField("childWorkflowInstanceCreated") for e in events
-                    ),
-                    "workflows": propagated.get_workflows() if propagated else [],
-                }
-            )
+def _history(ctx: Any) -> Dict[str, int]:
+    """What one ``run_tool`` read from ``ctx.get_propagated_history()``."""
+    history = ctx.get_propagated_history()
+    events = history.events if history else []
+    return {
+        "events": len(events),
+        "starts": sum(e.HasField("executionStarted") for e in events),
+        "children": sum(e.HasField("childWorkflowInstanceCreated") for e in events),
+        "workflows": len(history.get_workflows()) if history else 0,
+    }
 
 
 def test_last_tool_call_against_daprd():
@@ -104,19 +81,26 @@ def test_last_tool_call_against_daprd():
     from dapr_agents.workflow.runners import AgentRunner
 
     shape = _shape()
-    recorder = _Recorder()
+    # Appended to from the worker's activity threads; list.append is atomic.
+    requests: List[Dict[str, int]] = []
+    histories: List[Dict[str, int]] = []
     agent = agent_stub.build_agent(shape)
     run_tool_headers = agent._run_tool_headers
 
     def _headers(ctx: Any) -> Dict[str, str]:
-        recorder.history(ctx)
+        histories.append(_history(ctx))
         return run_tool_headers(ctx)
 
     agent._run_tool_headers = _headers
     original = TaskHubGrpcWorker._propagated_history
 
     def _propagated(worker: Any, req: Any) -> Any:
-        recorder.request(req)
+        if req.name.endswith(".run_tool"):
+            size = {
+                "request": req.ByteSize(),
+                "history": req.propagatedHistory.ByteSize(),
+            }
+            requests.append(size)
         return original(worker, req)
 
     runner = AgentRunner(timeout_in_seconds=int(os.environ.get("PERF_TIMEOUT", "180")))
@@ -131,16 +115,16 @@ def test_last_tool_call_against_daprd():
     finally:
         runner.shutdown()
 
-    assert recorder.requests, "no run_tool reached the app"
-    last = max(recorder.requests, key=lambda r: r["request"])
-    events = max(h["events"] for h in recorder.histories)
+    assert requests, "no run_tool reached the app"
+    last = max(requests, key=lambda r: r["request"])
+    events = max(h["events"] for h in histories)
     model = hs.measure(shape)
     ratio = model.own_history_request / last["request"]
     print(
         "\n"
         + hs.report(model)
         + "\nmeasured against daprd, largest run_tool request:"
-        + f"\n  run_tool calls reached:         {len(recorder.requests)} of {shape.tool_calls}"
+        + f"\n  run_tool calls reached:         {len(requests)} of {shape.tool_calls}"
         + f"\n  events propagated:              {events}"
         + f"\n  ActivityRequest:                {hs._mib(last['request'])}"
         + f"\n  of which history:               {hs._mib(last['history'])}"
@@ -148,15 +132,15 @@ def test_last_tool_call_against_daprd():
     )
     # Every run_tool got the history of one run, its own: one start event and
     # no child workflow.
-    assert all(h["starts"] == 1 and h["children"] == 0 for h in recorder.histories)
-    assert all(len(h["workflows"]) == 1 for h in recorder.histories)
+    assert all(h["starts"] == 1 and h["children"] == 0 for h in histories)
+    assert all(h["workflows"] == 1 for h in histories)
     if error is not None or output is None:
         # daprd schedules each activity through the scheduler with its
         # propagated history; a history over the scheduler's gRPC message
         # limit stalls the run (see the daprd log).
         pytest.fail(
-            f"the run stalled after {len(recorder.requests)} of {shape.tool_calls} "
+            f"the run stalled after {len(requests)} of {shape.tool_calls} "
             f"run_tool calls; the largest request was {hs._mib(last['request'])}"
         )
-    assert len(recorder.requests) == shape.tool_calls
+    assert len(requests) == shape.tool_calls
     assert 0.9 < ratio < 1.1, "the model and the sidecar disagree"

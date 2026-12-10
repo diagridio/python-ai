@@ -75,7 +75,6 @@ class Measurement:
     own_history_request: int
     own_history: int
     start_event_only_request: int
-    start_event_only_history: int
     no_propagation_request: int
 
     @property
@@ -297,7 +296,6 @@ def measure(shape: RunShape) -> Measurement:
         own_history_request=own.ByteSize(),
         own_history=own.propagatedHistory.ByteSize(),
         start_event_only_request=start_only.ByteSize(),
-        start_event_only_history=start_only.propagatedHistory.ByteSize(),
         no_propagation_request=bare.ByteSize(),
     )
 
