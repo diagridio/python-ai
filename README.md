@@ -195,7 +195,10 @@ client = httpx2.AsyncClient(event_hooks={"request": [attach_identity_headers_asy
 
 `attach_identity_headers` is the synchronous counterpart, and
 `identity_hook(sidecar_url, asynchronous=...)` builds either one for a sidecar you
-name yourself. A call made with no inbound
+name yourself. Make it the last request hook: a hook that runs after it can still send
+the request, credentials included, somewhere else. The `Client` and `AsyncClient`
+factories have no such gap, because they choose the credentials in the transport, after
+every hook. A call made with no inbound
 user context — a cron, pub/sub or scheduled trigger — proceeds unauthenticated with
 the header omitted rather than raising.
 

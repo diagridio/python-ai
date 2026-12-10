@@ -135,4 +135,4 @@ curl -s http://127.0.0.1:8080/downstream -H "X-Diagrid-User-Token: Bearer $TOKEN
   `httpx2.AsyncClient(event_hooks={"request": [attach_identity_headers_async]})`, or
   `attach_identity_headers` on a synchronous client. Both come from
   `diagrid.identity.http` and carry the same send-time read, header clearing and
-  origin pinning the factories do.
+  origin pinning the factories do, as long as they are the client's last request hook.

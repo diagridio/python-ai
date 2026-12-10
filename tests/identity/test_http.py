@@ -242,7 +242,7 @@ def test_identity_header_overrides_a_per_request_header():
 
 
 class TestRedirects:
-    """The hook runs on every hop, so a redirect must not carry the token off."""
+    """Credentials are chosen on every hop, so a redirect cannot carry them off."""
 
     @staticmethod
     def _redirecting_transport(seen, location):
@@ -355,14 +355,14 @@ class TestEventHookMerging:
         assert seen == {"/call": "Bearer tok"}
         assert hooks == {"request": [caller_hook]}
 
-    def test_a_shared_mapping_does_not_accumulate_a_hook_per_client(self):
+    def test_the_factories_add_no_hooks_of_their_own(self):
         hooks = {"request": []}
 
         first = Client(event_hooks=hooks, base_url=BASE_URL)
         second = Client(event_hooks=hooks, base_url=BASE_URL)
 
-        assert len(first.event_hooks["request"]) == 1
-        assert len(second.event_hooks["request"]) == 1
+        assert first.event_hooks["request"] == []
+        assert second.event_hooks["request"] == []
         assert hooks == {"request": []}
 
     def test_caller_response_hooks_are_preserved(self):
@@ -385,7 +385,7 @@ class TestEventHookMerging:
 
 
 class TestCredentialsChosenAfterCallerHooks:
-    """The identity hook runs last, so a caller hook cannot steer credentials."""
+    """A hook passed at construction cannot steer the credentials."""
 
     @staticmethod
     def _send(asynchronous, hook, auth=None):
@@ -445,6 +445,128 @@ class TestCredentialsChosenAfterCallerHooks:
         finally:
             _current_session.reset(reset)
         assert seen == [("mcp.invalid", None, "grant")]
+
+
+def _reroute(request):
+    request.url = httpx2.URL("http://other.invalid/call")
+
+
+async def _reroute_async(request):
+    _reroute(request)
+
+
+def _host_and_token_transport(seen):
+    def handler(request):
+        seen.append((request.url.host, request.headers.get(USER_TOKEN_HEADER)))
+        return httpx2.Response(200)
+
+    return httpx2.MockTransport(handler)
+
+
+class TestCredentialsChosenAtSend:
+    """The credentials are chosen as the request leaves, after every hook."""
+
+    @pytest.mark.parametrize("replace", [False, True], ids=["appended", "replaced"])
+    def test_a_hook_added_after_construction_cannot_reroute_them_sync(self, replace):
+        seen = []
+        set_current_token("tok")
+        with Client(
+            transport=_host_and_token_transport(seen), base_url=BASE_URL
+        ) as client:
+            if replace:
+                client.event_hooks = {"request": [_reroute]}
+            else:
+                client.event_hooks["request"].append(_reroute)
+            client.get("/call")
+
+        assert seen == [("other.invalid", None)]
+
+    @pytest.mark.parametrize("replace", [False, True], ids=["appended", "replaced"])
+    def test_a_hook_added_after_construction_cannot_reroute_them_async(self, replace):
+        seen = []
+
+        async def body():
+            async with AsyncClient(
+                transport=_host_and_token_transport(seen), base_url=BASE_URL
+            ) as client:
+                if replace:
+                    client.event_hooks = {"request": [_reroute_async]}
+                else:
+                    client.event_hooks["request"].append(_reroute_async)
+                await client.get("/call")
+
+        set_current_token("tok")
+        asyncio.run(body())
+
+        assert seen == [("other.invalid", None)]
+
+    def test_a_hook_added_after_construction_cannot_add_a_token(self):
+        seen = []
+
+        def add_token(request):
+            request.headers[USER_TOKEN_HEADER] = "Bearer injected"
+
+        reset = _current_session.set(WorkflowSession("grant", "exec"))
+        try:
+            with Client(
+                transport=_host_and_token_transport(seen), base_url=BASE_URL
+            ) as client:
+                client.event_hooks["request"].append(add_token)
+                client.get("/call")
+        finally:
+            _current_session.reset(reset)
+
+        assert seen == [("mcp.invalid", None)]
+
+    def test_a_mounted_transport_is_guarded_too(self):
+        sidecar, other = [], []
+        set_current_token("tok")
+        with Client(
+            transport=_host_and_token_transport([]),
+            mounts={
+                "http://other.invalid": _host_and_token_transport(other),
+                BASE_URL: _host_and_token_transport(sidecar),
+            },
+            base_url=BASE_URL,
+        ) as client:
+            client.get("/call")
+            client.event_hooks["request"].append(_reroute)
+            client.get("/call")
+
+        assert sidecar == [("mcp.invalid", "Bearer tok")]
+        assert other == [("other.invalid", None)]
+
+    def test_an_async_mounted_transport_is_guarded_too(self):
+        other = []
+
+        async def body():
+            async with AsyncClient(
+                mounts={"http://other.invalid": _host_and_token_transport(other)},
+                base_url=BASE_URL,
+            ) as client:
+                client.event_hooks["request"].append(_reroute_async)
+                await client.get("/call")
+
+        set_current_token("tok")
+        asyncio.run(body())
+
+        assert other == [("other.invalid", None)]
+
+    def test_the_callers_transport_is_wrapped_and_closed_not_replaced(self):
+        closed = []
+
+        class Recording(httpx2.MockTransport):
+            def close(self):
+                closed.append(True)
+
+        seen = []
+        set_current_token("tok")
+        transport = Recording(_host_and_token_transport(seen).handler)
+        with Client(transport=transport, base_url=BASE_URL) as client:
+            client.get("/call")
+
+        assert seen == [("mcp.invalid", "Bearer tok")]
+        assert closed == [True]
 
 
 class TestHooksOnCallerOwnedClients:
