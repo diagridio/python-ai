@@ -256,6 +256,42 @@ on another thread.
 `workflow_session_headers(url, sidecar_url=None)` returns the same headers as a dict
 for the URL you will send them to; it is empty when `url` is not the sidecar.
 
+#### Session errors
+
+When the sidecar refuses a request that carried the workflow session, the `Client`
+and `AsyncClient` above raise a `WorkflowSessionError` (from `diagrid.identity`)
+instead of returning the response:
+
+| Error | Status | When |
+| --- | --- | --- |
+| `SessionExpiredError` | 401 | The run's session has expired. |
+| `SessionInvalidError` | 403 `workflow.no_session` | The sidecar holds no session for the grant. |
+| `SessionForwardUnsupportedError` | 403 `workflow.forward_unsupported` | The target does not accept a forwarded session. |
+| `SessionInsufficientScopeError` | 403, `WWW-Authenticate: ... error="insufficient_scope"` | The session lacks the scope the call needs. |
+
+Every other response, and any response to a request without a session, comes back
+as before. Each error carries `status` and `code`, and neither its message nor its
+`repr` holds the grant. For a plain-header client, `session_error_from_response(response)`
+in `diagrid.identity.auth` returns the same error for a read response, or `None`.
+
+Retrying cannot fix a refused session, so `map_session_error` turns the error into
+a tool error for the model and a failure that skips the activity's retry policy:
+
+```python
+from diagrid.identity import WorkflowSessionError
+from diagrid.identity.workflow import map_session_error
+
+
+@with_workflow_session
+def call_tool(ctx, payload):
+    try:
+        return client.post(TOOL_URL, json=payload).json()
+    except WorkflowSessionError as exc:
+        mapped = map_session_error(exc)
+        # return {"error": mapped.tool_error} to let the model see it instead
+        raise mapped.activity_failure from None
+```
+
 ### `OAuthConfig`
 
 | Field | Type | Default | Meaning |

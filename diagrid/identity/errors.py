@@ -9,13 +9,20 @@ here, and importing that package has to work on a bare install.
 
 from __future__ import annotations
 
-from typing import Final
+import re
+from typing import Final, Optional
 
 __all__ = [
     "IdentityNotConfiguredError",
     "OAuthErrorCodes",
+    "SessionExpiredError",
+    "SessionForwardUnsupportedError",
+    "SessionInsufficientScopeError",
+    "SessionInvalidError",
     "TokenVerificationError",
     "VerifierNotReadyError",
+    "WorkflowSessionError",
+    "WorkflowSessionErrorCodes",
 ]
 
 
@@ -59,3 +66,93 @@ class IdentityNotConfiguredError(RuntimeError):
 
     Subclasses :class:`RuntimeError`, which is what the middleware catches.
     """
+
+
+class WorkflowSessionErrorCodes:
+    """The codes a :class:`WorkflowSessionError` carries as ``code``.
+
+    ``NO_SESSION`` and ``FORWARD_UNSUPPORTED`` are the ``workflow.*`` codes the
+    sidecar returns as ``{"error": "<code>"}`` on a 403.
+    """
+
+    EXPIRED: Final[str] = "workflow.session_expired"
+    NO_SESSION: Final[str] = "workflow.no_session"
+    FORWARD_UNSUPPORTED: Final[str] = "workflow.forward_unsupported"
+    INSUFFICIENT_SCOPE: Final[str] = "insufficient_scope"
+
+
+class WorkflowSessionError(Exception):
+    """The sidecar refused a request that carried a workflow session.
+
+    Retrying the call cannot help: the run's session does not change.  The
+    message, ``repr`` and attributes never hold the grant.
+
+    Attributes:
+        status: The HTTP status the sidecar answered with.
+        code: The :class:`WorkflowSessionErrorCodes` value for the failure.
+    """
+
+    status: int = 0
+    code: str = ""
+    description: str = "the sidecar refused this run's workflow session"
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(
+            message or f"{self.description} (HTTP {self.status}, {self.code})"
+        )
+
+
+class SessionExpiredError(WorkflowSessionError):
+    """401: the run's session has expired or was revoked."""
+
+    status = 401
+    code = WorkflowSessionErrorCodes.EXPIRED
+    description = "this run's user session has expired"
+
+
+class SessionInvalidError(WorkflowSessionError):
+    """403 ``workflow.no_session``: the sidecar holds no session for the grant."""
+
+    status = 403
+    code = WorkflowSessionErrorCodes.NO_SESSION
+    description = "this run has no valid user session"
+
+
+class SessionForwardUnsupportedError(WorkflowSessionError):
+    """403 ``workflow.forward_unsupported``: the target cannot take a session."""
+
+    status = 403
+    code = WorkflowSessionErrorCodes.FORWARD_UNSUPPORTED
+    description = "the target does not accept a forwarded user session"
+
+
+class SessionInsufficientScopeError(WorkflowSessionError):
+    """403 with ``WWW-Authenticate: ... error="insufficient_scope"``."""
+
+    status = 403
+    code = WorkflowSessionErrorCodes.INSUFFICIENT_SCOPE
+    description = "this run's user session lacks the scope the call needs"
+
+
+_INSUFFICIENT_SCOPE = re.compile(r'\berror\s*=\s*"?insufficient_scope"?', re.IGNORECASE)
+
+
+def _session_error_for(
+    status: int, www_authenticate: str = "", code: Optional[str] = None
+) -> Optional[WorkflowSessionError]:
+    """The error for a sidecar answer to a session-carrying request, or ``None``.
+
+    *code* is the ``error`` field of the response body.  ``None`` for any
+    status or 403 this module does not name, so the response passes through.
+    """
+    if status == 401:
+        return SessionExpiredError()
+    if status != 403:
+        return None
+    if _INSUFFICIENT_SCOPE.search(www_authenticate):
+        return SessionInsufficientScopeError()
+    if code == WorkflowSessionErrorCodes.NO_SESSION:
+        return SessionInvalidError()
+    if code == WorkflowSessionErrorCodes.FORWARD_UNSUPPORTED:
+        return SessionForwardUnsupportedError()
+    return None

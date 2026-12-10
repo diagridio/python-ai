@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from dapr.ext.workflow import PropagationScope
+from dapr.ext.workflow._durabletask.task import NonRetryableError
 
+from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.outbound import _current_user_token
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,9 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 __all__ = [
     "SESSION_PROPAGATION",
+    "SessionErrorMapping",
     "WorkflowSession",
+    "map_session_error",
     "session_from_activity",
     "with_workflow_session",
     "workflow_session",
@@ -183,3 +187,32 @@ def with_workflow_session(fn: _F) -> _F:
             return fn(ctx, *args, **kwargs)
 
     return cast(_F, wrapper)
+
+
+@dataclass(frozen=True)
+class SessionErrorMapping:
+    """What a session activity does with a :class:`WorkflowSessionError`.
+
+    Attributes:
+        tool_error: Text to hand the model as the tool's error result.
+        activity_failure: Raise it to fail the activity without retries: the
+            runtime skips the retry policy for a ``NonRetryableError``.
+    """
+
+    tool_error: str
+    activity_failure: NonRetryableError
+
+
+def map_session_error(error: WorkflowSessionError) -> SessionErrorMapping:
+    """Turn *error* into a model-visible tool error and a non-retryable failure.
+
+    Both are built from the error's code and fixed description, never from its
+    message, so neither can carry a grant.
+    """
+    tool_error = (
+        f"Tool call refused ({error.code}): {error.description}. "
+        "Retrying will not help."
+    )
+    return SessionErrorMapping(
+        tool_error=tool_error, activity_failure=NonRetryableError(tool_error)
+    )
