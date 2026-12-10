@@ -25,6 +25,8 @@ from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from dapr.ext.workflow import PropagationScope
 
+from diagrid.identity.outbound import _current_user_token
+
 logger = logging.getLogger(__name__)
 
 SESSION_GRANT_TAG = "diagrid.io/session-grant"
@@ -136,13 +138,17 @@ def workflow_session(ctx: Any) -> Iterator[Optional[WorkflowSession]]:
 
     Always sets the contextvar (to ``None`` without a session), so a pooled
     thread never keeps an earlier activity's session, and resets it in
-    ``finally``.
+    ``finally``.  Also clears the caller's user token for the body, so a
+    session activity sends its run's grant or nothing, never a token inherited
+    from the context that created it.
     """
+    user_token = _current_user_token.set(None)
     token = _current_session.set(session_from_activity(ctx))
     try:
         yield _current_session.get()
     finally:
         _current_session.reset(token)
+        _current_user_token.reset(user_token)
 
 
 def with_workflow_session(fn: _F) -> _F:

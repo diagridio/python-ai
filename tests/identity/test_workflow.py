@@ -192,3 +192,51 @@ def test_one_thread_never_hands_a_session_to_the_next_activity(monkeypatch):
         assert pool.submit(_current_workflow_session).result() is None
 
     assert seen == [("grant-a", "exec-a"), (None, None), ("grant-c", "exec-c")]
+
+
+def test_a_session_activity_never_sends_an_inherited_user_token(monkeypatch):
+    """An async activity created from a request handler copies its context.
+
+    Without a grant it must send nothing, not that request's user token.
+    """
+    from diagrid.identity.auth import USER_TOKEN_HEADER
+    from diagrid.identity.http import AsyncClient
+    from diagrid.identity.outbound import (
+        current_user_token,
+        reset_current_token,
+        set_current_token,
+    )
+
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", "http://127.0.0.1:3500")
+    seen = []
+
+    def handler(request):
+        seen.append(
+            tuple(
+                request.headers.get(h)
+                for h in (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
+            )
+        )
+        return httpx2.Response(200)
+
+    @wf.with_workflow_session
+    async def activity(ctx):
+        async with AsyncClient(
+            transport=httpx2.MockTransport(handler), base_url="http://127.0.0.1:3500"
+        ) as client:
+            await client.get("/v1.0/invoke/tool")
+        return current_user_token()
+
+    async def request_handler():
+        reset = set_current_token("request-user-token")
+        try:
+            no_grant = _Ctx(("run-1", [_started(grant=None)]))
+            assert await asyncio.create_task(activity(no_grant)) is None
+            assert await asyncio.create_task(activity(_Ctx())) is None
+            assert await activity(_Ctx(("run-1", [_started()]))) is None
+            assert current_user_token() == "request-user-token"
+        finally:
+            reset_current_token(reset)
+
+    asyncio.run(request_handler())
+    assert seen == [(None, None, None), (None, None, None), (GRANT, "exec-1", None)]
