@@ -193,6 +193,18 @@ def test_a_plain_client_cannot_guard_redirects_so_gets_nothing(caplog):
     assert caplog.text.count("diagrid.identity.http.Client") == 1
 
 
+def test_withholding_a_credential_warns_once(caplog):
+    with caplog.at_level(logging.WARNING):
+        _sent(DiagridIdentityAuth(), url="https://evil.example/x")
+        _current_session.set(SESSION)
+        for url in ("https://evil.example/x?tok=1", "https://other.example/x"):
+            _sent(DiagridIdentityAuth(), url=url)
+    assert [r.getMessage() for r in caplog.records] == [
+        "credentials withheld from https://evil.example:443: only the sidecar,"
+        " called directly, gets them; pass sidecar_url to name the sidecar"
+    ]
+
+
 def test_grant_is_never_logged(caplog):
     _current_session.set(SESSION)
     with caplog.at_level(logging.DEBUG):

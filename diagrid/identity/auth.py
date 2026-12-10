@@ -112,10 +112,16 @@ def _set_credentials(
     called, so it is safe to rerun on every redirect hop.
     """
     _clear_credentials(request)
-    if not _is_original_origin(request) or not _is_sidecar(request.url, sidecar_url):
-        logger.debug("credentials withheld from %s", request.url.origin)
-        return
-    request.headers.update(_credential_headers(session))
+    credentials = _credential_headers(session)
+    if _is_original_origin(request) and _is_sidecar(request.url, sidecar_url):
+        request.headers.update(credentials)
+    elif credentials:
+        origin = request.url.origin
+        _warn_once(
+            "credentials withheld from %s: only the sidecar, called directly,"
+            " gets them; pass sidecar_url to name the sidecar",
+            f"{origin.scheme}://{origin.host}:{origin.port}",
+        )
 
 
 class DiagridIdentityAuth(httpx2.Auth):
