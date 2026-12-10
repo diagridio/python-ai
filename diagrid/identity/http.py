@@ -144,7 +144,10 @@ def AsyncClient(**kwargs: Any) -> httpx2.AsyncClient:
 
     Takes every ``httpx2.AsyncClient`` keyword argument; ``auth`` may only be
     a :class:`DiagridIdentityAuth`, such as a bound one for a client used from
-    another thread.  Caller-supplied ``event_hooks`` are kept.
+    another thread.  Caller-supplied ``event_hooks`` are kept, and the
+    credentials are chosen after them.  A request hook appended to
+    ``client.event_hooks`` later runs after that choice, so whatever it does
+    to the request is sent as it stands; pass hooks here instead.
 
     A function returning a plain ``httpx2.AsyncClient``, not a subclass.
     """
