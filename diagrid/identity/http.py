@@ -4,16 +4,18 @@
 """Identity-aware HTTP clients for outbound on-behalf-of calls.
 
 The sidecar mints an OBO token for whoever it identifies on the *inbound*
-request.  An outbound call to the MCP proxy or a sub-agent is a separate,
-stateless request, so the caller's token has to ride on it explicitly::
+request.  An outbound call through the app's own sidecar is a separate,
+stateless request, so the caller's credential has to ride on it explicitly::
 
     from mcp.client.streamable_http import streamable_http_client
 
+    from diagrid.identity.auth import DiagridIdentityAuth
     from diagrid.identity.http import AsyncClient
 
-    client = AsyncClient()
+    client = AsyncClient(auth=DiagridIdentityAuth(sidecar_url=SIDECAR_URL))
 
-    async with streamable_http_client(MCP_URL, http_client=client) as (read, write, _):
+    url = SIDECAR_URL + MCP_PATH
+    async with streamable_http_client(url, http_client=client) as (read, write, _):
         ...
 
 Credentials come from :class:`diagrid.identity.auth.DiagridIdentityAuth`:
@@ -22,9 +24,17 @@ are read at *send* time rather than baked in at construction, which is what
 makes one long-lived client safe to share: concurrent requests each carry
 their own caller's credential.
 
-Credentials only go to the app's own sidecar, and a redirect away from the
-origin first called drops them. Note that these header names are not ones log
-scrubbers and tracing SDKs redact by default.
+Credentials go only to the sidecar's origin (``sidecar_url``, else the one
+:mod:`diagrid.identity.auth` reads from the Dapr environment), and only
+while a request stays on the origin first called: they are chosen again on
+every redirect hop, after the caller's own request hooks.  Withholding one
+logs a warning, once per process.  On a client you cannot replace, install
+:func:`identity_hook` instead::
+
+    httpx2.Client(event_hooks={"request": [identity_hook(sidecar_url=SIDECAR_URL)]})
+
+These header names are not ones log scrubbers and tracing SDKs redact by
+default.
 
 On mcp 1.x a type checker rejects ``http_client=``: it is annotated
 ``httpx.AsyncClient`` there, where 2.x uses ``httpx2``.

@@ -176,7 +176,8 @@ client = AsyncClient()  # an httpx2.AsyncClient that sends the caller's token
 The token is read from the inbound request context at *send* time, not baked in at
 construction, so one long-lived client is safe to share: concurrent requests each
 carry their own caller's token. The header is cleared before it is set, and it only
-goes to the app's own sidecar — a redirect away from that origin drops it. The
+goes to the app's own sidecar — a redirect away from that origin drops it, and the
+first credential withheld logs a warning. The
 sidecar is `DAPR_HTTP_ENDPOINT` when set, otherwise
 `http://$DAPR_RUNTIME_HOST:$DAPR_HTTP_PORT` (`127.0.0.1:3500` by default); pass
 `auth=DiagridIdentityAuth(sidecar_url=...)` to the client to name it yourself.
