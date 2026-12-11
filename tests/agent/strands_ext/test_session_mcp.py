@@ -4,6 +4,7 @@
 """Tool activities against a fake sidecar serving a real MCP server."""
 
 import asyncio
+import contextlib
 import socket
 import threading
 import time
@@ -23,11 +24,21 @@ from strands.tools.mcp import MCPClient  # noqa: E402
 from diagrid.agent.strands.activities import create_tool_activity  # noqa: E402
 from diagrid.agent.strands.session import NonRetryableError  # noqa: E402
 from diagrid.identity.http import AsyncClient  # noqa: E402
+from diagrid.identity.outbound import (  # noqa: E402
+    reset_current_token,
+    set_current_token,
+)
 
 from ._session_helpers import ActivityCtx  # noqa: E402
 
-HEADERS = ("x-diagrid-workflow-session", "x-diagrid-workflow-execution")
-HEADERS += ("x-diagrid-user-token",)
+HEADERS = (
+    "x-diagrid-workflow-session",
+    "x-diagrid-workflow-execution",
+    "x-diagrid-user-token",
+)
+USER_TOKEN = "user-token-must-not-leave"
+REFUSED_PREFIX = "refused"
+STARTUP_SECONDS = 10
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +58,7 @@ def sidecar() -> Iterator[dict[str, Any]]:
         if scope["type"] == "http":
             headers = {k.decode(): v.decode() for k, v in scope["headers"]}
             state["seen"].append(tuple(headers.get(h) for h in HEADERS))
-            if headers.get(HEADERS[0], "").startswith("refused"):
+            if headers.get(HEADERS[0], "").startswith(REFUSED_PREFIX):
                 await send({"type": "http.response.start", "status": 403})
                 await send({"type": "http.response.body", "body": b""})
                 return
@@ -60,12 +71,14 @@ def sidecar() -> Iterator[dict[str, Any]]:
     srv = uvicorn.Server(config)
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
+    deadline = time.monotonic() + STARTUP_SECONDS
     while not srv.started:
+        assert time.monotonic() < deadline, "fake sidecar did not start"
         time.sleep(0.01)
     state["url"] = f"http://127.0.0.1:{port}"
     yield state
     srv.should_exit = True
-    thread.join(5)
+    thread.join(STARTUP_SECONDS)
 
 
 @pytest.fixture
@@ -75,26 +88,35 @@ def setup(sidecar, monkeypatch):
     clients: list[MCPClient] = []
 
     def factory(auth: Any) -> MCPClient:
-        def transport() -> Any:
-            http = AsyncClient(auth=auth, trust_env=False)
-            return streamable_http_client(sidecar["url"] + "/mcp", http_client=http)
+        @contextlib.asynccontextmanager
+        async def transport() -> Any:
+            async with AsyncClient(auth=auth, trust_env=False) as http:
+                url = sidecar["url"] + "/mcp"
+                async with streamable_http_client(url, http_client=http) as streams:
+                    yield streams
 
-        client = MCPClient(transport, startup_timeout=10)
+        client = MCPClient(transport, startup_timeout=STARTUP_SECONDS)
         clients.append(client)
         return client
 
     with factory(None) as shared:
         (tool,) = shared.list_tools_sync()
-    sidecar["seen"].clear(), clients.clear()
+    sidecar["seen"].clear()
+    clients.clear()
     activity = create_tool_activity(tool, mcp_client_factory=factory)
     return activity, clients, sidecar["seen"]
 
 
 def _call(activity: Any, grant: Any, run: str = "run-1") -> dict:
     tool_use = {"toolUseId": run, "name": "whoami", "input": {}}
-    return asyncio.run(
-        activity.execute(ActivityCtx(grant, run), {"tool_use": tool_use})
-    )
+    # The activity's thread holds a user token, as one serving a request would.
+    token = set_current_token(USER_TOKEN)
+    try:
+        return asyncio.run(
+            activity.execute(ActivityCtx(grant, run), {"tool_use": tool_use})
+        )
+    finally:
+        reset_current_token(token)
 
 
 @pytest.mark.parametrize(
@@ -123,5 +145,17 @@ def test_two_concurrent_runs_never_share_a_client(setup):
 def test_a_refused_session_fails_the_activity_as_non_retryable(setup):
     activity, _, _ = setup
     with pytest.raises(NonRetryableError, match=r"HTTP 403") as raised:
-        _call(activity, "refused-secret")
+        _call(activity, f"{REFUSED_PREFIX}-secret")
     assert "refused-secret" not in str(raised.value)
+
+
+def test_the_fake_sidecar_would_see_a_token_sent_outside_a_session(setup):
+    """Control: the token the activity tests hold does reach the wire unscrubbed."""
+    activity, _, seen = setup
+    token = set_current_token(USER_TOKEN)
+    try:
+        with activity.mcp_client_factory(None) as client:
+            client.list_tools_sync()
+    finally:
+        reset_current_token(token)
+    assert (None, None, f"Bearer {USER_TOKEN}") in seen
