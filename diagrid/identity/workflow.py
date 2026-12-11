@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from dapr.ext.workflow import PropagationScope
+
+# dapr 1.19.0 defines NonRetryableError only in this private module and does
+# not re-export it from dapr.ext.workflow; move to the public name once it does.
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 
 from diagrid.identity.errors import WorkflowSessionError
