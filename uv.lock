@@ -72,7 +72,8 @@ members = [
 ]
 overrides = [
     { name = "cachetools", specifier = ">=6.1.0,<8.0.0" },
-    { name = "dapr", extras = ["fastapi", "langgraph", "strands"], git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
+    { name = "dapr", marker = "extra != 'agent-core'", git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
+    { name = "dapr", extras = ["fastapi", "langgraph", "strands"], marker = "extra == 'agent-core'", git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
     { name = "fastapi", specifier = ">=0.129.0" },
     { name = "litellm", specifier = ">=1.84.0,<1.87" },
     { name = "mcp", specifier = "==1.28.1" },
@@ -1297,7 +1298,7 @@ dependencies = [
     { name = "cachetools" },
     { name = "cloudevents" },
     { name = "colorama" },
-    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
+    { name = "dapr" },
     { name = "docker" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -1399,7 +1400,7 @@ name = "diagrid"
 version = "0.6.0"
 source = { editable = "." }
 dependencies = [
-    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
+    { name = "dapr" },
     { name = "diagrid-cli" },
 ]
 

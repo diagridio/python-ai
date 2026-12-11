@@ -21,4 +21,7 @@ def test_propagation_scope_has_start_event_only() -> None:
 def test_workflow_client_accepts_interceptors() -> None:
     # The gRPC channel connects lazily, so no sidecar is needed here.
     client = DaprWorkflowClient(interceptors=[])
-    client.close()
+    try:
+        assert client is not None
+    finally:
+        client.close()
