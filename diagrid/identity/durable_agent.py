@@ -17,7 +17,8 @@ the result to ``DurableAgent(tool_call_headers=...)``::
 
 Every ``run_tool`` activity of a run started on a user's behalf then sends the
 run's ``x-diagrid-workflow-session`` and ``x-diagrid-workflow-execution``
-headers on each HTTP request its tool call makes.  A run without a user sends
+headers on each HTTP request its tool call makes, so reach every HTTP tool
+the agent calls through the app's own sidecar.  A run without a user sends
 neither, and no tool call ever sends the user's token.
 
 Needs dapr-agents 1.2.0 or later, the first release with ``tool_call_headers``.
@@ -33,6 +34,8 @@ from diagrid.identity.workflow import (
     _session_from_start,
     _session_headers,
 )
+
+_PERSISTENT_CONNECTIONS = "persistent_connections"
 
 __all__ = [
     "RunStart",
@@ -73,19 +76,31 @@ def session_tool_call_headers(
 
     Pass every ``MCPClient`` whose tools the agent uses.  Each must keep
     ``persistent_connections=False``, so every tool call opens its own MCP
-    session carrying its own run's headers.  A persistent connection is one
-    MCP session shared by every run, and so by every user.
+    session for its own run.  A persistent connection is one MCP session
+    that runs share; refusing it keeps one user's calls out of a session
+    another user's calls use, whatever the dapr-agents version does with it.
+    The check runs once, on the clients as they are when this is called.
 
-    The headers go to every HTTP MCP server these clients call, so reach each
-    server through the app's own sidecar.
+    The headers go on every HTTP request the agent's tool calls make: to MCP
+    servers over SSE or streamable HTTP, through ``DaprHTTPClient``, and from
+    any tool that reads ``get_tool_call_headers()``.  Reach each of those
+    through the app's own sidecar.
 
     Raises:
+        TypeError: A client has no ``persistent_connections`` setting, so is
+            not an ``MCPClient``.
         SessionConfigurationError: A client has ``persistent_connections=True``.
     """
-    if any(getattr(client, "persistent_connections", False) for client in mcp_clients):
-        raise SessionConfigurationError(
-            "an MCPClient passed to session_tool_call_headers has "
-            "persistent_connections=True, which shares one MCP session between "
-            "users; build it with persistent_connections=False"
-        )
+    for client in mcp_clients:
+        if not hasattr(client, _PERSISTENT_CONNECTIONS):
+            raise TypeError(
+                "session_tool_call_headers takes MCPClient instances; got "
+                f"{type(client).__name__}"
+            )
+        if getattr(client, _PERSISTENT_CONNECTIONS):
+            raise SessionConfigurationError(
+                "an MCPClient passed to session_tool_call_headers has "
+                "persistent_connections=True, which lets runs share one MCP "
+                "session; build it with persistent_connections=False"
+            )
     return session_headers_from_start

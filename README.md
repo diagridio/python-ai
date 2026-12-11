@@ -317,12 +317,14 @@ Each tool call of a run started on a user's behalf then sends
 `x-diagrid-workflow-session` and `x-diagrid-workflow-execution`, and a run without
 a user sends neither. No tool call sends the user's token. `session_tool_call_headers`
 raises `SessionConfigurationError` for an `MCPClient` with
-`persistent_connections=True`, because a persistent connection shares one MCP
-session between users. The headers go to every HTTP MCP server the agent's clients
-call, so reach each one through the sidecar.
+`persistent_connections=True`, so runs never share an MCP session. The headers go
+on every HTTP request a tool call makes (MCP servers over HTTP, `DaprHTTPClient`, and
+any tool that reads `get_tool_call_headers()`), so reach each one through the sidecar.
 
-`DurableAgent` turns every tool failure into a tool result for the model, so a
-refused session reaches the model as a tool error and does not fail the activity.
+A refused session is not mapped to a non-retryable failure here: `DurableAgent`
+runs the tool call itself, and dapr-agents 1.2.0 offers no hook to map its errors.
+Over streamable HTTP, a refusal surfaces from `run_tool` as an `asyncio.CancelledError`
+rather than as a tool error for the model.
 
 ### `OAuthConfig`
 

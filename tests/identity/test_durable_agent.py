@@ -1,5 +1,6 @@
 import json
 import logging
+import warnings
 from types import SimpleNamespace
 from unittest import mock
 
@@ -13,7 +14,11 @@ from diagrid.identity.durable_agent import (
     session_headers_from_start,
     session_tool_call_headers,
 )
-from diagrid.identity.outbound import reset_current_token, set_current_token
+from diagrid.identity.outbound import (
+    USER_TOKEN_HEADER,
+    reset_current_token,
+    set_current_token,
+)
 from diagrid.identity.workflow import EXECUTION_HEADER, SESSION_HEADER
 
 GRANT = "grant-secret-value"
@@ -127,7 +132,8 @@ def test_grant_without_execution_sends_nothing(caplog):
 def _mcp_client(persistent):
     from dapr_agents.tool.mcp import MCPClient
 
-    with pytest.warns(DeprecationWarning):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
         return MCPClient(persistent_connections=persistent)
 
 
@@ -140,6 +146,11 @@ def test_session_tool_call_headers_accepts_ephemeral_clients():
 def test_session_tool_call_headers_refuses_persistent_connections():
     with pytest.raises(SessionConfigurationError, match="persistent_connections"):
         session_tool_call_headers(_mcp_client(False), _mcp_client(True))
+
+
+def test_session_tool_call_headers_refuses_a_non_client():
+    with pytest.raises(TypeError, match="MCPClient"):
+        session_tool_call_headers(object())
 
 
 def test_configuration_error_is_a_value_error():
@@ -170,13 +181,33 @@ def test_run_tool_sets_the_session_headers(grant, expected, user_token):
     assert seen == [expected]
 
 
+def test_run_tool_does_not_carry_headers_into_the_next_run(user_token):
+    from dapr_agents import tool
+    from dapr_agents.tool import get_tool_call_headers
+
+    seen = []
+
+    @tool
+    def probe() -> str:
+        """Record the headers this tool call would send."""
+        seen.append(get_tool_call_headers())
+        return "ok"
+
+    agent = _agent([probe], session_tool_call_headers())
+    agent.run_tool(_ActivityCtx(GRANT), _tool_call("Probe"))
+    agent.run_tool(_ActivityCtx(None), _tool_call("Probe"))
+
+    assert seen == [SESSION_HEADERS, {}]
+    assert get_tool_call_headers() == {}
+
+
 class _RecordingSidecar:
     """Stands in for the sidecar's MCP proxy: a real MCP server on loopback.
 
     Records the headers of every HTTP request it receives.
     """
 
-    def __init__(self):
+    def __init__(self, refuse=False):
         from mcp.server.fastmcp import FastMCP
 
         server = FastMCP("tools", stateless_http=True)
@@ -187,13 +218,19 @@ class _RecordingSidecar:
             return text
 
         self.requests = []
+        self.refuse = refuse
         self._app = server.streamable_http_app()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            self.requests.append(
-                {k.decode().lower(): v.decode() for k, v in scope["headers"]}
-            )
+            headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+            self.requests.append(headers)
+            if self.refuse and SESSION_HEADER in headers:
+                from starlette.responses import JSONResponse
+
+                refused = JSONResponse({"error": "invalid_grant"}, status_code=401)
+                await refused(scope, receive, send)
+                return
         await self._app(scope, receive, send)
 
 
@@ -220,6 +257,7 @@ def sidecar():
     yield app
     server.should_exit = True
     thread.join(timeout=10)
+    sock.close()
 
 
 @pytest.mark.parametrize(
@@ -246,5 +284,28 @@ def test_mcp_tool_call_carries_the_session_on_the_wire(
     for headers in sidecar.requests:
         sent = {name: headers.get(name) for name in (SESSION_HEADER, EXECUTION_HEADER)}
         assert sent == {SESSION_HEADER: None, EXECUTION_HEADER: None, **expected}
-        assert "x-diagrid-user-token" not in headers
+        assert USER_TOKEN_HEADER.lower() not in headers
         assert "user-token-value" not in headers.values()
+
+
+def test_refused_session_escapes_run_tool_as_a_cancellation(sidecar, user_token):
+    """Pins what dapr-agents 1.2.0 does when the sidecar refuses the session.
+
+    The MCP client's transport turns the 401 into a cancellation, which
+    ``run_tool``'s ``except Exception`` does not catch: the refusal neither
+    reaches the model as a tool error nor fails the activity as
+    non-retryable.  When a dapr-agents release changes that, this fails, and
+    the README's note on refused sessions needs revisiting.
+    """
+    import asyncio
+
+    mcp = _mcp_client(False)
+    asyncio.run(mcp.connect_streamable_http("tools", sidecar.url))
+    agent = _agent(mcp.get_all_tools(), session_tool_call_headers(mcp))
+    sidecar.refuse = True
+
+    with pytest.raises(asyncio.CancelledError):
+        agent.run_tool(
+            _ActivityCtx(GRANT), _tool_call("ToolsEcho", '{"text": "pong"}')
+        )
+    assert any(SESSION_HEADER in headers for headers in sidecar.requests)
