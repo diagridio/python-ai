@@ -50,9 +50,11 @@ MCP tool calls that act as the caller. Run it in OneBox with `diagrid dev run`:
 3. Call `GET /ask?task=...` through the sidecar as a signed-in user, so the
    request carries `X-Diagrid-User-Token`; a call with no user gets 401.
 
-The handler lists the tools and starts the run through the sidecar with the
-caller's token, so the run gets the caller's session; each tool activity calls
-`mcp_client_factory` with an auth bound to it. A run started by `durable(...)`
+The first request lists the tools as its caller; the list is reused for later
+callers, and each tool call is still authorized as its own run's user. Every
+request starts its run through the sidecar with the caller's token, so the run
+gets the caller's session, and each tool activity calls `mcp_client_factory`
+with an auth bound to it. A run started by calling the `DurableAgent` directly
 has no user. A refused session (401 or 403) is a non-retryable tool error.
 
 ### Crash Recovery Test
