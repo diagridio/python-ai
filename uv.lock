@@ -72,6 +72,7 @@ members = [
 ]
 overrides = [
     { name = "cachetools", specifier = ">=6.1.0,<8.0.0" },
+    { name = "dapr", extras = ["fastapi", "langgraph", "strands", "workflow"], git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
     { name = "fastapi", specifier = ">=0.129.0" },
     { name = "litellm", specifier = ">=1.84.0,<1.87" },
     { name = "mcp", specifier = "==1.28.1" },
@@ -1257,8 +1258,8 @@ wheels = [
 
 [[package]]
 name = "dapr"
-version = "1.19.0"
-source = { registry = "https://pypi.org/simple" }
+version = "1.19.0.dev0"
+source = { git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee#9c1db35b8a9a68a742edfa368528f5a6e90c81ee" }
 dependencies = [
     { name = "aiohttp" },
     { name = "grpcio" },
@@ -1266,9 +1267,6 @@ dependencies = [
     { name = "protobuf" },
     { name = "python-dateutil" },
     { name = "typing-extensions" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/c0/b525aa3a4dc8c5031bf80d913b076aab4b5ed808bbd10c1683f20b00c0f5/dapr-1.19.0-py3-none-any.whl", hash = "sha256:255664d362aa6e3fe7ce238d33a61508a16fcb24b4e53cacdf21436d41718241", size = 624708, upload-time = "2026-10-22T16:32:22.49Z" },
 ]
 
 [package.optional-dependencies]
@@ -1299,7 +1297,7 @@ dependencies = [
     { name = "cachetools" },
     { name = "cloudevents" },
     { name = "colorama" },
-    { name = "dapr", extra = ["fastapi"] },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
     { name = "docker" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -1401,13 +1399,13 @@ name = "diagrid"
 version = "0.6.0"
 source = { editable = "." }
 dependencies = [
-    { name = "dapr" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
     { name = "diagrid-cli" },
 ]
 
 [package.optional-dependencies]
 adk = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "google-adk" },
@@ -1416,7 +1414,7 @@ adk = [
     { name = "uvicorn" },
 ]
 agent-core = [
-    { name = "dapr", extra = ["langgraph", "strands"] },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1428,7 +1426,7 @@ all = [
     { name = "boto3" },
     { name = "claude-agent-sdk" },
     { name = "crewai" },
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "deepagents" },
     { name = "fastapi" },
@@ -1450,7 +1448,7 @@ all = [
 ]
 awsbedrock = [
     { name = "boto3" },
-    { name = "dapr", extra = ["langgraph", "strands"] },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"] },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1460,7 +1458,7 @@ awsbedrock = [
 claude-agents = [
     { name = "anthropic" },
     { name = "claude-agent-sdk" },
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1469,7 +1467,7 @@ claude-agents = [
 ]
 crewai = [
     { name = "crewai" },
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1478,7 +1476,7 @@ crewai = [
     { name = "uvicorn" },
 ]
 deepagents = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-langgraph' or (extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents') and extra == 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-holmesgpt' and (extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands')" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-langgraph' or (extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents') and extra == 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-holmesgpt' and (extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands')" },
     { name = "dapr-agents", marker = "extra == 'extra-7-diagrid-langgraph'" },
     { name = "deepagents" },
     { name = "fastapi", marker = "extra == 'extra-7-diagrid-langgraph'" },
@@ -1489,7 +1487,7 @@ deepagents = [
     { name = "uvicorn", marker = "extra == 'extra-7-diagrid-langgraph'" },
 ]
 holmesgpt = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-holmesgpt'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-holmesgpt'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "holmesgpt" },
@@ -1506,7 +1504,7 @@ identity = [
     { name = "starlette" },
 ]
 langchain = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langchain-core" },
@@ -1516,7 +1514,7 @@ langchain = [
     { name = "uvicorn" },
 ]
 langgraph = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-langgraph' or (extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents') and extra == 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-holmesgpt' and (extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands')" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-langgraph' or (extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents') and extra == 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-holmesgpt' and (extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands')" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langchain-core" },
@@ -1525,7 +1523,7 @@ langgraph = [
     { name = "uvicorn" },
 ]
 openai-agents = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1535,7 +1533,7 @@ openai-agents = [
     { name = "uvicorn" },
 ]
 pydantic-ai = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1544,7 +1542,7 @@ pydantic-ai = [
     { name = "uvicorn" },
 ]
 smolagents = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1553,7 +1551,7 @@ smolagents = [
     { name = "uvicorn" },
 ]
 strands = [
-    { name = "dapr", extra = ["langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
+    { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-adk' or extra == 'extra-7-diagrid-all' or extra == 'extra-7-diagrid-claude-agents' or extra == 'extra-7-diagrid-crewai' or extra == 'extra-7-diagrid-deepagents' or extra != 'extra-7-diagrid-holmesgpt' or extra == 'extra-7-diagrid-langchain' or extra == 'extra-7-diagrid-langgraph' or extra == 'extra-7-diagrid-openai-agents' or extra == 'extra-7-diagrid-pydantic-ai' or extra == 'extra-7-diagrid-smolagents' or extra == 'extra-7-diagrid-strands'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
     { name = "langgraph" },
@@ -1583,8 +1581,8 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'awsbedrock'", specifier = ">=1.43.0" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agents'", specifier = ">=0.2.121" },
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.15.39,<1.16" },
-    { name = "dapr", extras = ["langgraph", "strands"], marker = "extra == 'agent-core'", specifier = ">=1.19.0" },
-    { name = "dapr", extras = ["workflow"], specifier = ">=1.19.0" },
+    { name = "dapr", extras = ["langgraph", "strands"], marker = "extra == 'agent-core'", git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
+    { name = "dapr", extras = ["workflow"], git = "https://github.com/dapr/python-sdk?rev=9c1db35b8a9a68a742edfa368528f5a6e90c81ee" },
     { name = "dapr-agents", marker = "extra == 'agent-core'", specifier = ">=1.1.1" },
     { name = "deepagents", marker = "extra == 'deepagents'", specifier = ">=0.5.6" },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'adk'", editable = "." },
@@ -5556,11 +5554,14 @@ wheels = [
 
 [[package]]
 name = "python-ulid"
-version = "3.1.0"
+version = "4.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/40/7e/0d6c82b5ccc71e7c833aed43d9e8468e1f2ff0be1b3f657a6fcafbb8433d/python_ulid-3.1.0.tar.gz", hash = "sha256:ff0410a598bc5f6b01b602851a3296ede6f91389f913a5d5f8c496003836f636", size = 93175, upload-time = "2025-08-18T16:09:26.305Z" }
+dependencies = [
+    { name = "typing-extensions", marker = "python_full_version < '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f4/5a/ccca42a406a2b71cb359371c2692a326511b870c6b09ce12b6ee58c143a8/python_ulid-4.2.0.tar.gz", hash = "sha256:b935122d37ccb12afc45314019a0c0a59dba46a9e7ac722764c9be2540378c58", size = 126331, upload-time = "2026-11-17T12:14:09.878Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/a0/4ed6632b70a52de845df056654162acdebaf97c20e3212c559ac43e7216e/python_ulid-3.1.0-py3-none-any.whl", hash = "sha256:e2cdc979c8c877029b4b7a38a6fba3bc4578e4f109a308419ff4d3ccf0a46619", size = 11577, upload-time = "2025-08-18T16:09:25.047Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/ca/f205496fe60dc8fe0981eecb53b06079f4a229bcc150d8a233d81e8b378e/python_ulid-4.2.0-py3-none-any.whl", hash = "sha256:3411984a53c5f80d75784153b9ea0f116bd2b719423104ca9e948d08c3abcaaf", size = 18047, upload-time = "2026-11-17T12:14:08.515Z" },
 ]
 
 [[package]]

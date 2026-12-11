@@ -242,6 +242,14 @@ override-dependencies = [
     # ``python_version = 3.11`` target with ``Type statement is only
     # supported in Python 3.12 and greater``. Stay on the 2.4.x stable line.
     "numpy<2.5",
+    # TEMPORARY, lock-only: goes with the dapr git source in
+    # [tool.uv.sources]. That commit's version is 1.19.0.dev, which PEP 440
+    # sorts below both our >=1.19.0 floor and dapr-agents' >=1.19.0rc4, so
+    # uv rejects it without this override. An override replaces every dapr
+    # requirement, extras included, so it lists the union of the extras the
+    # graph asks for (ours plus dapr-agents' ``fastapi``). Remove it together
+    # with the git source.
+    "dapr[fastapi,langgraph,strands,workflow]",
 ]
 
 # HolmesGPT ships strict pins on fastapi, uvicorn, cachetools, mcp, and
@@ -323,3 +331,11 @@ members = [
 diagrid = { workspace = true }
 diagrid-core = { workspace = true }
 diagrid-cli = { workspace = true }
+# TEMPORARY: dapr/python-sdk main at a fixed commit, for
+# DaprWorkflowClient(interceptors=...) and PropagationScope.START_EVENT_ONLY,
+# which are merged but not yet released. Development lock only: the published
+# metadata keeps the dapr>=1.19.0 floor. When python-sdk 1.19.1 (or whichever
+# release ships them) is on PyPI, remove this source and the dapr override in
+# [tool.uv].override-dependencies, and raise the dapr floor in
+# [project.dependencies] and the agent-core extra to that release.
+dapr = { git = "https://github.com/dapr/python-sdk", rev = "9c1db35b8a9a68a742edfa368528f5a6e90c81ee" }
