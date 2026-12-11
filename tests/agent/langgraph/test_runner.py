@@ -22,6 +22,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.runtime import Runtime
 
 from diagrid.agent.langgraph import DaprWorkflowGraphRunner
+from diagrid.identity.workflow import SESSION_PROPAGATION
 from diagrid.agent.langgraph.models import (
     ChannelState,
     GraphWorkflowInput,
@@ -430,6 +431,7 @@ class TestNodeActivityNames(_RunnerTestCase):
         self.assertEqual(
             ctx.scheduled, ["check_venues", "compare_options", "confirm_booking"]
         )
+        self.assertEqual(ctx.propagations, [SESSION_PROPAGATION] * 3)
 
     def test_instance_started_before_the_patch_keeps_the_generic_activity(self):
         runner = DaprWorkflowGraphRunner(
