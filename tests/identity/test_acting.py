@@ -257,6 +257,17 @@ class TestProvider:
         assert isinstance(excinfo.value.__cause__, SignInRequired)
         assert "Sign in again" in str(excinfo.value)
 
+    def test_sign_in_required_on_the_forced_refresh(self) -> None:
+        def provider(force_refresh: bool = False) -> str:
+            if force_refresh:
+                raise SignInRequired("interaction_required")
+            return STALE
+
+        with acting_as(provider):
+            with pytest.raises(UserTokenRejectedError) as excinfo:
+                resolve()
+        assert rejected_code(excinfo) == UserTokenErrorCodes.SIGN_IN_REQUIRED
+
     def test_sign_in_required_subclass_counts(self) -> None:
         class NeedsLogin(SignInRequired):
             pass
