@@ -43,7 +43,8 @@ FORCE_REFRESH_PARAMETER = "force_refresh"
 
 # The dp Sentry refuses a token issued more than two hours before the start.
 # Refreshing at 100 minutes leaves 20 for clock skew and a slow start.
-STALE_AFTER_SECONDS = 100 * 60
+_STALE_AFTER_MINUTES = 100
+STALE_AFTER_SECONDS = _STALE_AFTER_MINUTES * 60
 
 # Microsoft Graph audiences on the commercial cloud.  A Graph token can only
 # be verified by Microsoft, so the dp Sentry always refuses it.
@@ -58,13 +59,14 @@ _JWT_SEGMENTS = 3
 
 _SIGN_IN_MESSAGE = "Sign in again to start this run as yourself."
 _STALE_NOT_REFRESHABLE_MESSAGE = (
-    "the user token was issued more than 100 minutes ago and cannot be "
-    "refreshed; pass a fresh token, or a token provider that accepts "
-    "force_refresh"
+    f"the user token was issued more than {_STALE_AFTER_MINUTES} minutes ago "
+    "and cannot be refreshed; pass a fresh token, or a token provider that "
+    "accepts force_refresh"
 )
 _STALE_AFTER_REFRESH_MESSAGE = (
-    "the identity provider returned a token issued more than 100 minutes ago "
-    "even after a forced refresh; its token cache or the clocks may be skewed"
+    "the identity provider returned a token issued more than "
+    f"{_STALE_AFTER_MINUTES} minutes ago even after a forced refresh; its "
+    "token cache or the clocks may be skewed"
 )
 _WRONG_AUDIENCE_MESSAGE = (
     "the user token is a Microsoft Graph token, which the sidecar cannot "

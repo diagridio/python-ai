@@ -85,9 +85,9 @@ __all__ = [
     "UserTokenRejectedError",
     "VerifiedUser",
     "VerifierNotReadyError",
-    "acting_as",
     "WorkflowSessionError",
     "WorkflowSessionErrorCodes",
+    "acting_as",
 ]
 
 
