@@ -276,6 +276,16 @@ class TestProvider:
         assert "ConnectionError" in str(excinfo.value)
         assert "retried" in str(excinfo.value)
 
+    def test_provider_failure_text_stays_out_of_the_message(self) -> None:
+        def provider() -> str:
+            raise RuntimeError(f"refresh failed for {FRESH}")
+
+        with acting_as(provider):
+            with pytest.raises(UserTokenRejectedError) as excinfo:
+                resolve()
+        assert FRESH not in str(excinfo.value)
+        assert FRESH not in repr(excinfo.value)
+
     @pytest.mark.parametrize("value", [None, ""])
     def test_no_token_needs_sign_in(self, value: Optional[str]) -> None:
         with acting_as(lambda: value):

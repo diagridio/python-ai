@@ -212,8 +212,8 @@ def _call_provider(provider: TokenProvider, *, force_refresh: bool) -> Any:
     except Exception as err:
         raise UserTokenRejectedError(
             UserTokenErrorCodes.PROVIDER_FAILED,
-            f"the token provider raised {type(err).__name__}: {err}; the start "
-            "may succeed if retried",
+            f"the token provider raised {type(err).__name__}; the start may "
+            "succeed if retried",
             retryable=True,
         ) from err
     if inspect.isawaitable(result):
