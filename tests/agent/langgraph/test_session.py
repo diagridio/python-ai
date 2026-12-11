@@ -3,12 +3,15 @@
 
 """Node and condition activities run under the run's workflow session."""
 
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
 import httpx2
 import pytest
 from dapr.ext.workflow import PropagatedHistory, PropagationScope
+from dapr.ext.workflow._durabletask import task
+from dapr.ext.workflow._durabletask.internal import helpers
 from dapr.ext.workflow._durabletask.internal import protos as pb
 
 import diagrid.identity.workflow as wf
@@ -31,6 +34,12 @@ from diagrid.agent.langgraph.workflow import (
     make_node_activity,
     register_condition,
     register_node,
+)
+from diagrid.identity.errors import (
+    SessionExpiredError,
+    SessionForwardUnsupportedError,
+    SessionInsufficientScopeError,
+    SessionInvalidError,
 )
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER, DiagridIdentityAuth
 from diagrid.identity.http import AsyncClient, Client
@@ -225,3 +234,101 @@ class TestToolCalls:
         execute_node_activity(_Ctx("run-a", grant="grant-a"), _node_input())
         execute_node_activity(_Ctx("run-b", grant="grant-b"), _node_input())
         assert [h[SESSION_HEADER] for h in seen] == ["grant-a"] * 2 + ["grant-b"] * 2
+
+
+def _refusing_node(status: int, body: Dict[str, Any], challenge: str = ""):
+    """A node whose tool call the sidecar refuses with *status*."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        headers = {"www-authenticate": challenge} if challenge else {}
+        return httpx2.Response(status, json=body, headers=headers)
+
+    def node(state: Dict[str, Any]) -> Dict[str, Any]:
+        transport = httpx2.MockTransport(handler)
+        auth = DiagridIdentityAuth()
+        with Client(transport=transport, base_url=SIDECAR, auth=auth) as client:
+            client.post("/mcp", json={"method": "tools/call"})
+        return {"q": "done"}
+
+    return node
+
+
+def _assert_non_retryable(failure: BaseException, code: str) -> None:
+    assert isinstance(failure, task.NonRetryableError)
+    assert code in str(failure)
+    assert GRANT not in str(failure)
+    assert failure.__cause__ is None
+    details = helpers.new_failure_details(failure)
+    policy = task.RetryPolicy(
+        first_retry_interval=timedelta(seconds=1), max_number_of_attempts=5
+    )
+    assert task.is_error_non_retryable(details.errorType, policy)
+
+
+class TestSessionErrors:
+    @pytest.mark.parametrize(
+        "status, body, challenge, error",
+        [
+            (401, {}, "", SessionExpiredError),
+            (403, {"error": "workflow.no_session"}, "", SessionInvalidError),
+            (
+                403,
+                {"error": "workflow.forward_unsupported"},
+                "",
+                SessionForwardUnsupportedError,
+            ),
+            (
+                403,
+                {},
+                'Bearer error="insufficient_scope"',
+                SessionInsufficientScopeError,
+            ),
+        ],
+    )
+    def test_refused_session_fails_the_node_without_retry(
+        self, status, body, challenge, error
+    ):
+        register_node("tool", _refusing_node(status, body, challenge))
+        with pytest.raises(task.NonRetryableError) as caught:
+            execute_node_activity(_Ctx(), _node_input())
+        _assert_non_retryable(caught.value, error.code)
+        assert error.description in str(caught.value)
+
+    def test_wrapped_session_error_is_found(self):
+        def node(state):
+            try:
+                raise SessionExpiredError()
+            except SessionExpiredError as inner:
+                group = ExceptionGroup("task group", [ValueError("x"), inner])
+                raise RuntimeError("tool failed") from group
+
+        register_node("tool", node)
+        with pytest.raises(task.NonRetryableError) as caught:
+            execute_node_activity(_Ctx(), _node_input())
+        _assert_non_retryable(caught.value, SessionExpiredError.code)
+
+    def test_condition_session_error_fails_without_retry(self):
+        def route(state):
+            raise SessionInvalidError()
+
+        register_condition("route", route)
+        cond_input = EvaluateConditionInput(
+            source_node="tool",
+            condition_name="route",
+            channel_state=ChannelState(values={}),
+        )
+        with pytest.raises(task.NonRetryableError) as caught:
+            evaluate_condition_activity(_Ctx(), cond_input.to_dict())
+        _assert_non_retryable(caught.value, SessionInvalidError.code)
+
+    def test_other_errors_are_left_alone(self):
+        def node(state):
+            raise ValueError("boom")
+
+        register_node("tool", node)
+        with pytest.raises(ValueError, match="boom"):
+            execute_node_activity(_Ctx(), _node_input())
+
+    def test_refusal_without_a_user_is_not_a_session_error(self):
+        register_node("tool", _refusing_node(401, {}))
+        execute_node_activity(_Ctx(grant=None), _node_input())

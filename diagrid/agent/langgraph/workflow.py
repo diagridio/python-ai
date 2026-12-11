@@ -4,9 +4,10 @@
 """Dapr Workflow definitions for durable LangGraph execution."""
 
 import contextlib
+import functools
 import logging
 from datetime import timedelta
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional, TypeVar, cast
 
 from dapr.ext.workflow import (
     DaprWorkflowContext,
@@ -18,7 +19,12 @@ from dapr.ext.workflow import (
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
-from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    map_session_error,
+    with_workflow_session,
+)
 
 try:
     from langgraph.runtime import ExecutionInfo
@@ -435,6 +441,57 @@ def agent_workflow(
     ).to_dict()
 
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
+    """The :class:`WorkflowSessionError` behind *error*, if there is one.
+
+    A tool's HTTP client may raise it from deep inside an MCP session, where
+    it ends up as the cause or context of another exception, or inside an
+    exception group (anyio task groups wrap errors that way).
+    """
+    pending: List[BaseException] = [error]
+    seen: set = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, WorkflowSessionError):
+            return current
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return None
+
+
+def _fail_fast_on_session_error(fn: _F) -> _F:
+    """Turn a refused workflow session into a non-retryable activity failure.
+
+    Retrying cannot fix a refused session, so the activity fails without
+    retries, with the model-visible tool error from
+    :func:`diagrid.identity.workflow.map_session_error` as its message.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(ctx, *args, **kwargs)
+        except Exception as exc:
+            session_error = _find_session_error(exc)
+            if session_error is None:
+                raise
+            mapped = map_session_error(session_error)
+            logger.warning("Activity failed without retry: %s", mapped.tool_error)
+            raise mapped.activity_failure from None
+
+    return cast(_F, wrapper)
+
+
 def _build_node_runtime(
     thread_id: Optional[str],
     ctx: WorkflowActivityContext,
@@ -484,6 +541,7 @@ def _is_async_only(runnable: Any) -> bool:
 
 
 @with_workflow_session
+@_fail_fast_on_session_error
 def execute_node_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -504,7 +562,9 @@ def execute_node_activity(
 
     Runs under the run's workflow session, so a tool call made through
     :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
-    started the run, and as nobody when no user did.
+    started the run, and as nobody when no user did.  A refused session
+    (:class:`diagrid.identity.errors.WorkflowSessionError`) fails the activity
+    without retries.
     """
     node_input = ExecuteNodeInput.from_dict(input_data)
     node_name = node_input.node_name
@@ -655,6 +715,7 @@ def execute_node_activity(
 
 
 @with_workflow_session
+@_fail_fast_on_session_error
 def evaluate_condition_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
