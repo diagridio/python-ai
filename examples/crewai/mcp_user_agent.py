@@ -8,8 +8,9 @@ Example: a CrewAI agent that calls an MCP tool as the user
 
 The agent's MCP server is another app, reached through this app's own sidecar
 with service invocation. Each MCP tool call runs as a workflow activity under
-the run's workflow session, so the request carries the run's
-x-diagrid-workflow-session and x-diagrid-workflow-execution headers. A server
+the run's workflow session, and the tools are listed the same way before each
+LLM call, so each request carries the run's x-diagrid-workflow-session and
+x-diagrid-workflow-execution headers. A server
 that requires a user sees who the run acts for; a run without a user sends
 neither header, and a refused session is shown to the model as a tool error.
 

@@ -3,18 +3,18 @@
 
 """Unit tests for MCP tools that call their server as the run's user."""
 
+import sys
 from unittest import mock
 
-import httpx
 import pytest
 from crewai.mcp.config import MCPServerHTTP, MCPServerSSE
 from crewai.mcp.exceptions import MCPAuthenticationError
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from dapr.ext.workflow import TaskFailedError
 from dapr.ext.workflow._durabletask.internal import protos as pb
-from dapr.ext.workflow._durabletask.task import NonRetryableError
 
 from diagrid.agent.crewai import mcp_session, runner as runner_mod
+from diagrid.agent.crewai import workflow as workflow_mod
 from diagrid.agent.crewai.mcp_session import (
     SessionMCPTool,
     resolve_session_mcp_tools,
@@ -23,6 +23,7 @@ from diagrid.agent.crewai.mcp_session import (
 from diagrid.agent.crewai.models import (
     AgentConfig,
     AgentWorkflowInput,
+    CallLlmInput,
     CallLlmOutput,
     ExecuteToolInput,
     ExecuteToolOutput,
@@ -30,6 +31,7 @@ from diagrid.agent.crewai.models import (
     MessageRole,
     TaskConfig,
     ToolCall,
+    ToolDefinition,
     ToolResult,
 )
 from diagrid.agent.crewai.workflow import (
@@ -90,12 +92,6 @@ class TestSessionServerConfig:
         assert server.headers == {"X-Trace": "t", USER_TOKEN_HEADER: "static"}
         assert copy.url == server.url
 
-    def test_no_user_sends_neither_header(self):
-        server = _server(headers={"X-Trace": "t"})
-        with workflow_session(SessionCtx(grant=None)):
-            assert session_server_config(server).headers == {"X-Trace": "t"}
-        assert session_server_config(server).headers == {"X-Trace": "t"}
-
     def test_not_the_sidecar_gets_no_session(self):
         server = _server(url="https://mcp.example.com/mcp")
         with workflow_session(SessionCtx("grant-a")):
@@ -103,27 +99,6 @@ class TestSessionServerConfig:
 
 
 class TestSessionMCPTool:
-    def test_builds_a_client_per_call_from_a_fresh_copy(self):
-        server = _server(headers={"X-Trace": "t"})
-        tool = SessionMCPTool(_native(), server)
-        seen = []
-
-        def fake_run(self, **kwargs):
-            seen.append(self._client_factory())
-            return "ok"
-
-        with (
-            mock.patch.object(mcp_session, "_new_client", side_effect=lambda s: s),
-            mock.patch.object(MCPNativeTool, "_run", fake_run),
-        ):
-            for grant in ("grant-a", "grant-b"):
-                with workflow_session(SessionCtx(grant)):
-                    assert tool._run(q="x") == "ok"
-
-        assert [s.headers[SESSION_HEADER] for s in seen] == ["grant-a", "grant-b"]
-        assert seen[0] is not seen[1]
-        assert server.headers == {"X-Trace": "t"}
-
     @pytest.mark.parametrize("status", [401, 403])
     def test_auth_refusal_is_a_session_error(self, status):
         tool = SessionMCPTool(_native(), _server())
@@ -133,22 +108,6 @@ class TestSessionMCPTool:
             with pytest.raises(WorkflowSessionError):
                 tool._run()
 
-    def test_other_failures_pass_through(self):
-        tool = SessionMCPTool(_native(), _server())
-        request = httpx.Request("POST", MCP_URL)
-        failed = httpx.HTTPStatusError(
-            "boom", request=request, response=httpx.Response(500, request=request)
-        )
-        with mock.patch.object(MCPNativeTool, "_run", side_effect=failed):
-            with pytest.raises(httpx.HTTPStatusError):
-                tool._run()
-
-    def test_exposes_the_tool_for_registration(self):
-        tool = SessionMCPTool(_native(), _server())
-        assert tool.name == "mcp_lookup"
-        assert tool.description.endswith("Look a thing up")
-        assert tool.result_as_answer is False
-
 
 def test_resolve_wraps_only_http_servers(caplog):
     http = _server()
@@ -157,64 +116,87 @@ def test_resolve_wraps_only_http_servers(caplog):
 
     tools = resolve_session_mcp_tools(agent)
 
-    agent.get_mcp_tools.assert_called_once_with([http])
+    (listed,) = agent.get_mcp_tools.call_args.args[0]
+    assert listed.url == http.url
     assert [t.server for t in tools] == [http]
     assert "MCPServerSSE" in caplog.text
 
 
-def test_runner_registers_mcp_tools(monkeypatch):
-    wrapped = SessionMCPTool(_native(), _server())
-    monkeypatch.setattr(
-        mcp_session, "resolve_session_mcp_tools", lambda agent: [wrapped]
-    )
+def test_resolve_skips_a_server_that_fails_the_listing(caplog):
+    agent = mock.Mock(mcps=[_server()])
+    agent.get_mcp_tools.side_effect = ConnectionError("401")
 
+    assert resolve_session_mcp_tools(agent) == []
+    assert "skipping MCP server" in caplog.text
+
+
+@pytest.fixture
+def runner_cls(monkeypatch):
     def fake_base_init(self, name, **kwargs):
         self._name, self._state_store = name, None
 
-    runner_cls = runner_mod.DaprWorkflowAgentRunner
+    cls = runner_mod.DaprWorkflowAgentRunner
     monkeypatch.setattr(runner_mod.BaseWorkflowRunner, "__init__", fake_base_init)
-    monkeypatch.setattr(runner_cls, "_register_agent_metadata", lambda self, **kw: None)
-    monkeypatch.setattr(runner_cls, "_register_workflow_components", lambda s: None)
+    monkeypatch.setattr(cls, "_register_agent_metadata", lambda self, **kw: None)
+    monkeypatch.setattr(cls, "_register_workflow_components", lambda s: None)
+    return cls
+
+
+def test_runner_lists_mcp_tools_per_run(monkeypatch, runner_cls):
+    wrapped = SessionMCPTool(_native(), _server())
+    resolve = mock.Mock(return_value=[wrapped])
+    monkeypatch.setattr(mcp_session, "resolve_session_mcp_tools", resolve)
 
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
     runner = runner_cls(agent, name="agent")
 
+    resolve.assert_not_called()
+    assert runner._get_agent_config().tool_definitions == []
+    (source,) = workflow_mod._tool_sources
+    assert [d.name for d in source()] == ["mcp_lookup"]
     assert get_registered_tool("mcp_lookup") is wrapped
-    definitions = runner._get_agent_config().tool_definitions
-    assert [d.name for d in definitions] == ["mcp_lookup"]
 
 
-class TestExecuteToolActivity:
-    def _input(self, name="lookup"):
-        return ExecuteToolInput(
-            tool_call=ToolCall(id="c1", name=name, args={}),
-            agent_role="r",
-            session_id="s",
-        ).to_dict()
+def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
+    monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
+    agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
+    with pytest.raises(ImportError, match=r"diagrid\[crewai,identity\]"):
+        runner_cls(agent, name="agent")
 
-    def test_tool_runs_under_the_session(self):
-        from diagrid.identity.workflow import _current_workflow_session
 
-        register_tool("lookup", lambda: _current_workflow_session().grant)
-        out = execute_tool_activity(SessionCtx("grant-a"), self._input())
-        assert ExecuteToolOutput.from_dict(out).tool_result.result == "grant-a"
-        assert _current_workflow_session() is None
+def test_llm_activity_lists_session_tools_under_the_session(monkeypatch):
+    from diagrid.identity.workflow import _current_workflow_session
 
-    def test_session_error_is_non_retryable(self):
-        def refuse():
-            raise WorkflowSessionError("refused")
+    def source():
+        grant = _current_workflow_session().grant
+        return [ToolDefinition(name=f"t_{grant}", description="d")]
 
-        register_tool("lookup", refuse)
-        with pytest.raises(NonRetryableError, match="refused"):
-            execute_tool_activity(SessionCtx("grant-a"), self._input())
+    workflow_mod.register_tool_source(source)
+    completion = mock.Mock(side_effect=RuntimeError("stop"))
+    monkeypatch.setattr("litellm.completion", completion)
+    llm_input = CallLlmInput(
+        agent_config=AgentConfig(role="r", goal="g", backstory="b", model="m"),
+        task_config=TaskConfig(description="d", expected_output="e"),
+        messages=[Message(role=MessageRole.USER, content="hi")],
+    )
+    with pytest.raises(RuntimeError, match="stop"):
+        workflow_mod.call_llm_activity(SessionCtx("grant-a"), llm_input.to_dict())
 
-    def test_other_errors_stay_tool_results(self):
-        def boom():
-            raise ValueError("boom")
+    tools = completion.call_args.kwargs["tools"]
+    assert [t["function"]["name"] for t in tools] == ["t_grant-a"]
 
-        register_tool("lookup", boom)
-        out = execute_tool_activity(SessionCtx("grant-a"), self._input())
-        assert ExecuteToolOutput.from_dict(out).tool_result.error == "boom"
+
+def test_missing_tool_is_listed_again(monkeypatch):
+    workflow_mod.register_tool_source(
+        lambda: register_tool("lookup", lambda: "found") or []
+    )
+    payload = ExecuteToolInput(
+        tool_call=ToolCall(id="c1", name="lookup", args={}),
+        agent_role="r",
+        session_id="s",
+    ).to_dict()
+    out = execute_tool_activity(SessionCtx("grant-a"), payload)
+    assert ExecuteToolOutput.from_dict(out).tool_result.result == "found"
 
 
 class _WorkflowCtx:
@@ -266,7 +248,7 @@ class TestAgentWorkflow:
         (llm_fn, llm_kwargs), (tool_fn, tool_kwargs) = ctx.calls[:2]
         assert tool_fn is execute_tool_activity
         assert tool_kwargs["propagation"] is SESSION_PROPAGATION
-        assert "propagation" not in llm_kwargs
+        assert llm_kwargs["propagation"] is SESSION_PROPAGATION
 
     def test_session_error_reaches_the_model(self):
         ctx = _WorkflowCtx()

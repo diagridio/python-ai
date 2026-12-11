@@ -109,10 +109,12 @@ class SessionMCPTool:
 
 
 def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
-    """Discover the tools of each ``MCPServerHTTP`` in ``agent.mcps``.
+    """List the tools of each ``MCPServerHTTP`` in ``agent.mcps``.
 
-    Discovery runs outside any workflow session, with the config's own
-    headers.  Other ``mcps`` entries are skipped.
+    Call it under :func:`diagrid.identity.workflow.workflow_session`: the
+    listing carries the run's session, so a server that requires a user
+    shows that user's tools.  A server that refuses or fails the listing is
+    skipped with a warning.  Other ``mcps`` entries are skipped.
     """
     tools: List[SessionMCPTool] = []
     for server in getattr(agent, "mcps", None) or []:
@@ -122,7 +124,12 @@ def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
                 type(server).__name__,
             )
             continue
-        for tool in agent.get_mcp_tools([server]):
+        try:
+            listed = agent.get_mcp_tools([session_server_config(server)])
+        except Exception as exc:
+            logger.warning("skipping MCP server %s: %s", server.url, exc)
+            continue
+        for tool in listed:
             if isinstance(tool, MCPNativeTool):
                 tools.append(SessionMCPTool(tool, server))
     return tools

@@ -11,12 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import uvicorn
+from crewai import Agent
 from crewai.mcp.config import MCPServerHTTP
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 from mcp.server.fastmcp import Context, FastMCP
 
-from diagrid.agent.crewai.mcp_session import SessionMCPTool
+from diagrid.agent.crewai.mcp_session import SessionMCPTool, resolve_session_mcp_tools
 from diagrid.agent.crewai.models import ExecuteToolInput, ExecuteToolOutput, ToolCall
 from diagrid.agent.crewai.workflow import (
     clear_tool_registry,
@@ -25,6 +26,7 @@ from diagrid.agent.crewai.workflow import (
 )
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
 from diagrid.identity.outbound import USER_TOKEN_HEADER
+from diagrid.identity.workflow import workflow_session
 
 from .session_ctx import SessionCtx
 
@@ -46,10 +48,14 @@ def _fake_sidecar():
     async def app(scope, receive, send):
         if scope["type"] == "http":
             headers = dict(scope["headers"])
-            if headers.get(SESSION_HEADER.encode()) == REVOKED.encode():
+            grant = headers.get(SESSION_HEADER.encode())
+            # /user-mcp is a server that requires a user.
+            no_user = scope["path"] == "/user-mcp" and grant is None
+            if no_user or grant == REVOKED.encode():
                 await send({"type": "http.response.start", "status": 401})
                 await send({"type": "http.response.body", "body": b""})
                 return
+            scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         await mcp_app(scope, receive, send)
 
     return app
@@ -137,3 +143,22 @@ def test_refused_session_fails_non_retryably(server_config):
     ).to_dict()
     with pytest.raises(NonRetryableError, match="session"):
         execute_tool_activity(SessionCtx(REVOKED), payload)
+
+
+def test_user_server_lists_tools_only_as_the_user(sidecar_url, monkeypatch):
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    agent = Agent(
+        role="r",
+        goal="g",
+        backstory="b",
+        llm="openai/gpt-4o-mini",
+        mcps=[MCPServerHTTP(url=f"{sidecar_url}/user-mcp")],
+    )
+    assert resolve_session_mcp_tools(agent) == []
+    with workflow_session(SessionCtx(grant=None)):
+        assert resolve_session_mcp_tools(agent) == []
+
+    with workflow_session(SessionCtx("grant-u", "exec-u")):
+        (tool,) = resolve_session_mcp_tools(agent)
+        seen = json.loads(tool._run())
+    assert seen[SESSION_HEADER] == "grant-u"

@@ -48,6 +48,8 @@ class WorkflowSessionError(RuntimeError):
 # Global tool registry - tools are registered by the runner
 _tool_registry: dict[str, Any] = {}
 _tool_definitions: dict[str, ToolDefinition] = {}
+# Called under the run's session; each registers its tools, returns their defs.
+_tool_sources: list[Callable[[], list[ToolDefinition]]] = []
 _default_workflow_input_factory: Optional[Callable[[str], dict[str, Any]]] = None
 
 
@@ -89,7 +91,13 @@ def clear_tool_registry() -> None:
     global _default_workflow_input_factory
     _tool_registry.clear()
     _tool_definitions.clear()
+    _tool_sources.clear()
     _default_workflow_input_factory = None
+
+
+def register_tool_source(source: Callable[[], list[ToolDefinition]]) -> None:
+    """Add tools listed per run, as its user, before each LLM call."""
+    _tool_sources.append(source)
 
 
 def agent_workflow(
@@ -148,6 +156,7 @@ def agent_workflow(
         llm_output_data = yield ctx.call_activity(
             call_llm_activity,
             input=llm_input.to_dict(),
+            propagation=SESSION_PROPAGATION,
             retry_policy=retry_policy,
         )
         llm_output = CallLlmOutput.from_dict(llm_output_data)
@@ -319,7 +328,12 @@ def call_llm_activity(
 
         # Build tool definitions for the LLM
         tools: list[dict[str, Any]] = []
-        for tool_def in llm_input.agent_config.tool_definitions:
+        session_defs: list[ToolDefinition] = []
+        if _tool_sources:
+            with workflow_session(ctx):
+                for source in _tool_sources:
+                    session_defs.extend(source())
+        for tool_def in [*llm_input.agent_config.tool_definitions, *session_defs]:
             func_schema: dict[str, Any] = {
                 "name": tool_def.name,
                 "description": tool_def.description,
@@ -462,6 +476,11 @@ def _execute_tool_call(input_data: dict[str, Any]) -> dict[str, Any]:
 
     # Get the tool from registry
     tool = get_registered_tool(tool_call.name)
+    if tool is None and _tool_sources:
+        # Another replica made the LLM call that listed this tool.
+        for source in _tool_sources:
+            source()
+        tool = get_registered_tool(tool_call.name)
     tool_def = get_tool_definition(tool_call.name)
 
     if tool is None:

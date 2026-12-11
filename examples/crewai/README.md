@@ -64,7 +64,7 @@ Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROP
 - A run with no user sends neither header.
 - A 401 or 403 from the MCP server fails the activity without a retry, and the model sees it as the tool's error.
 - Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none.
-- Only `MCPServerHTTP` entries in `mcps` are used; tools are discovered at startup with the config's own headers.
+- Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, so the model sees the tools the server shows that user. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
 
 ## What It Does
 

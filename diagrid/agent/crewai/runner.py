@@ -6,7 +6,7 @@
 import json
 import logging
 import uuid
-from typing import Any, AsyncIterator, Optional, TYPE_CHECKING
+from typing import Any, AsyncIterator, Callable, Optional, TYPE_CHECKING
 
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
@@ -25,6 +25,7 @@ from .workflow import (
     call_llm_activity,
     execute_tool_activity,
     register_tool,
+    register_tool_source,
     clear_tool_registry,
     set_default_workflow_input_factory,
 )
@@ -128,13 +129,17 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             name=self._name,
         )
 
-        # The agent's tools plus, for each MCPServerHTTP in ``agent.mcps``,
-        # its tools wrapped to call the server as the run's user.
-        self._tools: list[Any] = list(getattr(agent, "tools", None) or [])
+        # MCP tools are listed per run, as its user, in the LLM activity.
+        self._resolve_mcp: Optional[Callable[[Any], list[Any]]] = None
         if getattr(agent, "mcps", None):
-            from .mcp_session import resolve_session_mcp_tools
-
-            self._tools.extend(resolve_session_mcp_tools(agent))
+            try:
+                from .mcp_session import resolve_session_mcp_tools
+            except ImportError as exc:
+                raise ImportError(
+                    "Agent.mcps needs the identity extra: "
+                    f"pip install 'diagrid[crewai,identity]' ({exc})"
+                ) from exc
+            self._resolve_mcp = resolve_session_mcp_tools
 
         # Register workflow and activities
         self._register_workflow_components()
@@ -158,11 +163,27 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         """Register the agent's tools in the global tool registry."""
         clear_tool_registry()
 
-        for tool in self._tools:
+        # Get tools from agent
+        tools = getattr(self._agent, "tools", []) or []
+
+        for tool in tools:
             tool_name = self._get_tool_name(tool)
             tool_def = self._create_tool_definition(tool)
             register_tool(tool_name, tool, tool_def)
             logger.info(f"Registered tool: {tool_name}")
+
+        if self._resolve_mcp is not None:
+            register_tool_source(self._register_mcp_tools)
+
+    def _register_mcp_tools(self) -> list[ToolDefinition]:
+        """Register the agent's MCP tools as listed for the current run."""
+        assert self._resolve_mcp is not None
+        definitions = []
+        for tool in self._resolve_mcp(self._agent):
+            definition = self._create_tool_definition(tool)
+            register_tool(definition.name, tool, definition)
+            definitions.append(definition)
+        return definitions
 
     def _get_tool_name(self, tool: Any) -> str:
         """Get the name of a tool, sanitized for OpenAI API compatibility.
@@ -247,9 +268,11 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
 
     def _get_agent_config(self) -> AgentConfig:
         """Extract serializable agent configuration."""
+        # Get tools
+        tools = getattr(self._agent, "tools", []) or []
         tool_definitions = []
 
-        for tool in self._tools:
+        for tool in tools:
             tool_definitions.append(self._create_tool_definition(tool))
 
         # Get model name
