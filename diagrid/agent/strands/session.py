@@ -186,7 +186,13 @@ async def run_tool(
     if mcp_client_factory is not None and _is_mcp_tool(tool):
         return await _run_on_own_client(tool, tool_use, session, mcp_client_factory)
     warn_shared_mcp_tools([tool], session)
-    return await _collect(tool.stream(tool_use, {}))
+    try:
+        return await _collect(tool.stream(tool_use, {}))
+    except Exception as error:
+        refused = _session_error_in(error)
+        if refused is None:
+            raise
+        raise map_session_error(refused).activity_failure from None
 
 
 def session_error_result(error: TaskFailedError, tool_use_id: Any) -> dict[str, Any]:
