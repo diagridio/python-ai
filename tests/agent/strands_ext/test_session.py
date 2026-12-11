@@ -235,8 +235,12 @@ def test_a_refusal_while_stopping_keeps_the_result_of_a_call_that_ran(caplog):
 
 
 @pytest.mark.parametrize("on", ["start", "call"])
-def test_a_refusal_that_is_not_a_session_error_stays_retryable(on):
-    """A plain 403 from the server, say, is not the sidecar refusing the session."""
+def test_a_failure_that_is_not_a_session_error_is_not_a_refused_session(on):
+    """A plain 403 from the server, say, is not the sidecar refusing the session.
+
+    At start it raises as is, so Dapr retries it; during the call the model
+    sees Strands' own error result.
+    """
     factory = Factory(refuse=PermissionError("403 Forbidden"), on=on)
     if on == "start":
         with pytest.raises(RuntimeError, match="initialization failed"):
