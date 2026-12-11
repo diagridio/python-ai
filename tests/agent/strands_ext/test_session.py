@@ -20,6 +20,10 @@ from mcp.types import Tool  # noqa: E402
 from strands.tools.mcp import MCPAgentTool  # noqa: E402
 
 from diagrid.agent.strands._session_auth import SessionAuth  # noqa: E402
+from diagrid.agent.strands.activities import (  # noqa: E402
+    ToolActivityRegistry,
+    create_tool_activity,
+)
 from diagrid.agent.strands.durable_agent import DurableAgent  # noqa: E402
 from diagrid.agent.strands.executor import DaprWorkflowToolExecutor  # noqa: E402
 from diagrid.agent.strands.runner import DaprWorkflowAgentRunner  # noqa: E402
@@ -184,7 +188,7 @@ def test_a_refused_session_is_non_retryable_and_shown_to_the_model(build, caplog
     output, calls = drive(workflow, {"task": "who am i?"}, ActivityCtx(GRANT))
 
     # The model saw the refusal as the tool's result.
-    assert "refused its workflow session (HTTP 403)" in output["result"]
+    assert "the call as the run's user was refused (HTTP 403)" in output["result"]
     assert GRANT not in output["result"] and GRANT not in caplog.text
     # The activity itself fails with Dapr's non-retryable error type.
     call = _tool_calls(calls)[0]
@@ -261,3 +265,20 @@ def test_agent_workflow_runs_the_agent_with_session_propagation(caplog):
     assert output["result"] == "done"
     assert calls[0]["propagation"] == SESSION_PROPAGATION
     assert "tool=whoami | runs on a shared MCPClient" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda f: DurableAgent(_agent(_mcp_tool()), name="who", mcp_client_factory=f),
+        lambda f: DaprWorkflowAgentRunner(
+            agent=_agent(_mcp_tool()), name="who", mcp_client_factory=f
+        ),
+        lambda f: ToolActivityRegistry(mcp_client_factory=f),
+        lambda f: create_tool_activity(_mcp_tool(), mcp_client_factory=f),
+    ],
+)
+def test_a_factory_without_httpx2_fails_at_construction(build):
+    with patch.dict("sys.modules", {"httpx2": None}):
+        with pytest.raises(ImportError, match=r"diagrid\[identity\]"):
+            build(Factory())

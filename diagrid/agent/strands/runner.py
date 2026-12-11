@@ -19,6 +19,7 @@ from .session import (
     SESSION_PROPAGATION,
     McpClientFactory,
     NonRetryableError,
+    require_mcp_client_factory_deps,
     run_tool,
     session_error_result,
 )
@@ -119,6 +120,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
         """
+        require_mcp_client_factory_deps(mcp_client_factory)
         self._agent = agent
         self._mcp_client_factory = mcp_client_factory
 

@@ -33,6 +33,25 @@ McpClientFactory = Callable[["DiagridIdentityAuth"], "MCPClient"]
 __all__ = ["SESSION_PROPAGATION", "McpClientFactory", "NonRetryableError"]
 
 
+def require_mcp_client_factory_deps(
+    mcp_client_factory: Optional[McpClientFactory],
+) -> None:
+    """Fail at construction, not on the first MCP call, when httpx2 is missing.
+
+    Raises:
+        ImportError: a factory was passed but the ``identity`` extra is not installed.
+    """
+    if mcp_client_factory is None:
+        return
+    try:
+        import httpx2  # noqa: F401
+    except ImportError as error:
+        raise ImportError(
+            "mcp_client_factory needs httpx2; install it with "
+            "'pip install diagrid[identity]'"
+        ) from error
+
+
 def _is_mcp_tool(tool: Any) -> bool:
     from strands.tools.mcp import MCPAgentTool
 
@@ -90,8 +109,8 @@ async def _run_on_own_client(
             raise
     if rejected is not None:
         raise NonRetryableError(
-            f"tool {tool.tool_name} could not act as the run's user: the sidecar "
-            f"refused its workflow session (HTTP {rejected})"
+            f"tool {tool.tool_name}: the call as the run's user was refused "
+            f"(HTTP {rejected})"
         )
     return events
 
@@ -107,7 +126,7 @@ async def run_tool(
     Call it inside ``workflow_session(ctx)`` and pass the session it yields.
 
     Raises:
-        NonRetryableError: the sidecar refused the run's session.
+        NonRetryableError: a call as the run's user was refused (401 or 403).
     """
     if mcp_client_factory is not None and _is_mcp_tool(tool):
         return await _run_on_own_client(tool, tool_use, session, mcp_client_factory)
