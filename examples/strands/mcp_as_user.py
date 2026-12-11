@@ -1,57 +1,67 @@
-#!/usr/bin/env python3
-
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""
-Example: a durable Strands agent that calls an MCP tool as the user
+"""A durable Strands agent whose MCP tool calls act as the caller of ``/ask``."""
 
-Each MCP tool call is a workflow activity that builds its own MCPClient from
-``mcp_client_factory``, bound to the run's user session, and closes it after
-the call. The MCP server (app ID ``$MCP_APP_ID``, MCP at method ``$MCP_METHOD``)
-is reached through this app's sidecar, the only place the credentials go.
-
-Run with Dapr (needs OPENAI_API_KEY and diagrid[strands,identity]):
-    dapr run --app-id strands-mcp-user --resources-path ./resources -- python3 mcp_as_user.py
-"""
-
+import json
 import os
+import uuid
 
+import uvicorn
+from dapr.ext.workflow import DaprWorkflowClient
 from mcp.client.streamable_http import streamable_http_client
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.tools.mcp import MCPClient
 
+from diagrid.agent.core.workflow.naming import build_workflow_name
 from diagrid.agent.strands import DurableAgent
+from diagrid.identity import OAuthConfig
+from diagrid.identity.asgi import OAuthMiddleware
 from diagrid.identity.auth import DiagridIdentityAuth
-from diagrid.identity.http import AsyncClient
+from diagrid.identity.http import AsyncClient, Client
 
-SIDECAR = os.environ.get("DAPR_HTTP_ENDPOINT") or (
-    f"http://127.0.0.1:{os.environ.get('DAPR_HTTP_PORT') or '3500'}"
-)
-MCP_APP_ID = os.environ.get("MCP_APP_ID") or "mcp-server"
-MCP_METHOD = os.environ.get("MCP_METHOD") or "mcp"
-MCP_URL = f"{SIDECAR.rstrip('/')}/v1.0/invoke/{MCP_APP_ID}/method/{MCP_METHOD}"
+env = os.environ.get
+SIDECAR = env("DAPR_HTTP_ENDPOINT") or "http://127.0.0.1:3500"
+MCP_APP, MCP_METHOD = env("MCP_APP_ID", "mcp-server"), env("MCP_METHOD", "mcp")
+MCP_URL = f"{SIDECAR}/v1.0/invoke/{MCP_APP}/method/{MCP_METHOD}"
+WORKFLOW = build_workflow_name("strands", "ask")
+START_URL = f"{SIDECAR}/v1.0/workflows/dapr/{WORKFLOW}/start"
+HEADERS = {"dapr-api-token": env("DAPR_API_TOKEN", "")} if env("DAPR_API_TOKEN") else {}
 
 
 def mcp_client_factory(auth: DiagridIdentityAuth) -> MCPClient:
     """Called once per MCP tool activity, with ``auth`` bound to the run's session."""
-    return MCPClient(
-        lambda: streamable_http_client(MCP_URL, http_client=AsyncClient(auth=auth))
-    )
+    http = AsyncClient(auth=auth, headers=HEADERS)
+    return MCPClient(lambda: streamable_http_client(MCP_URL, http_client=http))
 
 
-def main() -> None:
-    # The tool specs for the model; the calls go out on per-activity clients.
-    with mcp_client_factory(DiagridIdentityAuth()) as client:
-        tools = client.list_tools_sync()
+agent = Agent(model=OpenAIModel(model_id="gpt-4o-mini"))
+durable = DurableAgent(agent, name="ask", mcp_client_factory=mcp_client_factory)
 
-    agent = Agent(model=OpenAIModel(model_id="gpt-4o-mini"), tools=tools)
-    with DurableAgent(
-        agent, name="mcp-as-user", mcp_client_factory=mcp_client_factory
-    ) as durable:
-        print(durable("Who am I? Use your tools to find out."))
 
+def ask(request: Request) -> JSONResponse:
+    # A sync handler keeps the request's context, so the caller's token goes on
+    # the listing and the start, and the sidecar grants the run their session.
+    if not agent.tool_registry.registry:
+        with mcp_client_factory(DiagridIdentityAuth()) as client:
+            agent.tool_registry.process_tools(client.list_tools_sync())
+    durable._initialize_dapr()  # start this app's workflow worker
+    run_id, task = uuid.uuid4().hex, request.query_params.get("task", "Who am I?")
+    with Client(headers=HEADERS) as http:
+        body = {"task": task, "messages": []}
+        response = http.post(START_URL, params={"instanceID": run_id}, json=body)
+        response.raise_for_status()
+    state = DaprWorkflowClient().wait_for_workflow_completion(run_id)
+    return JSONResponse(json.loads(state.serialized_output or "{}"))
+
+
+app = Starlette(routes=[Route("/ask", ask)])
+app.add_middleware(OAuthMiddleware, config=OAuthConfig())
 
 if __name__ == "__main__":
-    main()
+    uvicorn.run(app, host="127.0.0.1", port=int(env("APP_PORT", "8080")))

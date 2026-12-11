@@ -39,22 +39,21 @@ The agent has three tools (`search_web`, `calculate`, `get_weather`) and respond
 
 ### MCP Tool as the User
 
-A durable agent whose MCP tool calls act as the user who started the run:
+MCP tool calls that act as the caller. Run it in OneBox with `diagrid dev run`:
+`dapr run` neither verifies users nor grants workflow sessions.
 
-```bash
-uv sync --all-packages --extra strands --extra identity  # from the repo root
-cd examples/strands
-MCP_APP_ID=mcp-server dapr run --app-id strands-mcp-user --resources-path ./resources -- python3 mcp_as_user.py
-```
+1. Run an MCP server as its own app (`MCP_APP_ID`, default `mcp-server`; MCP
+   at `MCP_METHOD`, default `mcp`) with `requireUser` set, so its sidecar
+   refuses a call that carries no user.
+2. After `uv sync --all-packages --extra strands --extra identity`, start this app:
+   `diagrid dev run --id strands-mcp-user --app-port 8080 -- python3 mcp_as_user.py`
+3. Call `GET /ask?task=...` through the sidecar as a signed-in user, so the
+   request carries `X-Diagrid-User-Token`; a call with no user gets 401.
 
-Each MCP tool activity calls `mcp_client_factory(auth)` with a
-`DiagridIdentityAuth` bound to the run's session, uses that client for the one
-call, and closes it. Its requests carry `x-diagrid-workflow-session` and
-`x-diagrid-workflow-execution` to the sidecar, never a user token; a run without
-a user sends neither. A session the sidecar refuses (401 or 403) fails the
-activity as non-retryable and the model sees the refusal as the tool's error.
-An MCP tool on a shared `MCPClient` cannot act as the user, and a run with a
-user logs a warning saying so.
+The handler lists the tools and starts the run through the sidecar with the
+caller's token, so the run gets the caller's session; each tool activity calls
+`mcp_client_factory` with an auth bound to it. A run started by `durable(...)`
+has no user. A refused session (401 or 403) is a non-retryable tool error.
 
 ### Crash Recovery Test
 

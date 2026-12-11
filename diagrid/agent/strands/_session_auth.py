@@ -1,11 +1,7 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""A bound ``DiagridIdentityAuth`` that notes when the sidecar refuses it.
-
-Kept apart from :mod:`diagrid.agent.strands.session` because it needs
-``httpx2``, which only the ``identity`` extra installs.
-"""
+"""A bound ``DiagridIdentityAuth`` that notes a refusal; apart as it needs httpx2."""
 
 from __future__ import annotations
 
