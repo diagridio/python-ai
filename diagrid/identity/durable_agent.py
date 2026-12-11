@@ -71,13 +71,10 @@ def session_tool_call_headers(
     Raises:
         SessionConfigurationError: A client has ``persistent_connections=True``.
     """
-    persistent = sum(
-        1 for client in mcp_clients if getattr(client, "persistent_connections", False)
-    )
-    if persistent:
+    if any(getattr(client, "persistent_connections", False) for client in mcp_clients):
         raise SessionConfigurationError(
-            f"{persistent} of the MCP clients passed to session_tool_call_headers "
-            "has persistent_connections=True, which shares one MCP session "
-            "between users; build it with persistent_connections=False"
+            "an MCPClient passed to session_tool_call_headers has "
+            "persistent_connections=True, which shares one MCP session between "
+            "users; build it with persistent_connections=False"
         )
     return session_headers_from_start
