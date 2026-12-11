@@ -33,13 +33,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from dapr.ext.workflow import PropagationScope
+
+# A private path in the dapr SDK: a dapr bump can move it, which shows up here
+# as an ImportError.  Find where the SDK now keeps its durabletask protobufs.
 from dapr.ext.workflow._durabletask.internal import protos as pb
+
+from diagrid.identity.workflow import SESSION_GRANT_TAG
 
 # daprd's ``--max-body-size`` defaults to "4Mi".
 DAPRD_DEFAULT_MAX_BODY_SIZE = 4 * 1024 * 1024
-PASS_THRESHOLD = DAPRD_DEFAULT_MAX_BODY_SIZE // 2
+# The real ceiling: daprd schedules each ``run_tool`` through the scheduler,
+# whose gRPC messages are capped at 2 MiB whatever ``--max-body-size`` is.
+SCHEDULER_MAX_MESSAGE = 2 * 1024 * 1024
 
-SESSION_GRANT_TAG = "diagrid.io/session-grant"
 OWNER_TAG = "diagrid.io/owner"
 
 AGENT = "dapr.agents.assistant"
@@ -79,7 +85,7 @@ class Measurement:
 
     @property
     def passes(self) -> bool:
-        return self.own_history_request < PASS_THRESHOLD
+        return self.own_history_request < SCHEDULER_MAX_MESSAGE
 
 
 def _payload(size: int, seed: str) -> str:
@@ -317,9 +323,9 @@ def report(result: Measurement) -> str:
         f"last tool call, start event only: {_mib(result.start_event_only_request)}",
         f"last tool call, no propagation:   {_mib(result.no_propagation_request)}",
         f"daprd default --max-body-size:    {_mib(DAPRD_DEFAULT_MAX_BODY_SIZE)}",
-        f"threshold (50%):                  {_mib(PASS_THRESHOLD)}",
-        f"verdict (OWN_HISTORY < 50%):      {verdict} "
-        f"({result.own_history_request / DAPRD_DEFAULT_MAX_BODY_SIZE:.0%} of the limit)",
+        f"scheduler max gRPC message:       {_mib(SCHEDULER_MAX_MESSAGE)}",
+        f"verdict (OWN_HISTORY < 2 MiB):    {verdict} "
+        f"({result.own_history_request / SCHEDULER_MAX_MESSAGE:.0%} of the limit)",
     ]
     return "\n".join(lines)
 

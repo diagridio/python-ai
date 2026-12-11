@@ -153,6 +153,10 @@ def test_agent_workflow_runs_tools_as_activities_of_its_own_run(sequential):
     wf.PropagationScope.OWN_HISTORY)`` (line 1341) on the run's own context.
     ``call_child_workflow`` is used only for orchestrators and agent-as-tool
     calls, which a plain tool is not.
+
+    Runs only with dapr-agents 1.2.0 or later installed (it skips otherwise,
+    or fails under ``RUN_PERF``); ``uv.lock`` still pins 1.1.1, so CI skips it
+    until the lock moves to 1.2.0.
     """
     agent_stub.require_dapr_agents(fail=bool(os.environ.get("RUN_PERF")))
     shape = hs.RunShape(llm_turns=1, tool_calls=2, sequential=sequential)
@@ -187,4 +191,4 @@ def test_realistic_long_run():
     print("\n" + hs.report(result))
 
     assert not result.passes
-    assert result.start_event_only_request < hs.PASS_THRESHOLD
+    assert result.start_event_only_request < hs.SCHEDULER_MAX_MESSAGE
