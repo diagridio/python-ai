@@ -47,6 +47,7 @@ from typing import (
 from diagrid.identity.errors import (
     IdentityNotConfiguredError,
     OAuthErrorCodes,
+    SessionConfigurationError,
     SessionExpiredError,
     SessionForwardUnsupportedError,
     SessionInsufficientScopeError,
@@ -61,6 +62,7 @@ __all__ = [
     "IdentityNotConfiguredError",
     "OAuthConfig",
     "OAuthErrorCodes",
+    "SessionConfigurationError",
     "SessionExpiredError",
     "SessionForwardUnsupportedError",
     "SessionInsufficientScopeError",
