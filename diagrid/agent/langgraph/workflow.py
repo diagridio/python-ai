@@ -7,7 +7,17 @@ import contextlib
 import functools
 import logging
 from datetime import timedelta
-from typing import Any, Callable, Dict, Generator, List, Optional, TypeVar, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    List,
+    Optional,
+    Set,
+    TypeVar,
+    cast,
+)
 
 from dapr.ext.workflow import (
     DaprWorkflowContext,
@@ -20,13 +30,7 @@ from dapr.ext.workflow import (
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
-from diagrid.identity.errors import (
-    SessionExpiredError,
-    SessionForwardUnsupportedError,
-    SessionInsufficientScopeError,
-    SessionInvalidError,
-    WorkflowSessionError,
-)
+from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.workflow import (
     SESSION_PROPAGATION,
     map_session_error,
@@ -375,7 +379,7 @@ def agent_workflow(
                 channel_state=channel_state,
                 steps=step,
                 status="error",
-                error=tool_error,
+                error=f"Node failed: {tool_error}",
             ).to_dict()
 
         # Collect outputs and check for errors
@@ -481,7 +485,7 @@ def _find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
     exception group (anyio task groups wrap errors that way).
     """
     pending: List[BaseException] = [error]
-    seen: set = set()
+    seen: Set[int] = set()
     while pending:
         current = pending.pop()
         if id(current) in seen:
@@ -521,16 +525,25 @@ def _fail_fast_on_session_error(fn: _F) -> _F:
     return cast(_F, wrapper)
 
 
+# dapr's error type for a failure that skips the retry policy.
+_NON_RETRYABLE_ERROR_TYPE = "NonRetryableError"
+
+
+def _session_error_types() -> Set[type]:
+    """Every concrete :class:`WorkflowSessionError` subclass, at any depth."""
+    found: Set[type] = set()
+    pending = list(WorkflowSessionError.__subclasses__())
+    while pending:
+        error_type = pending.pop()
+        found.add(error_type)
+        pending.extend(error_type.__subclasses__())
+    return found
+
+
 # The tool errors map_session_error can produce. They are fixed text, so a
-# failed activity whose message is one of them was refused its session.
+# non-retryable activity failure carrying one of them was refused its session.
 _SESSION_TOOL_ERRORS = frozenset(
-    map_session_error(error_type()).tool_error
-    for error_type in (
-        SessionExpiredError,
-        SessionInvalidError,
-        SessionForwardUnsupportedError,
-        SessionInsufficientScopeError,
-    )
+    map_session_error(error_type()).tool_error for error_type in _session_error_types()
 )
 
 
@@ -539,7 +552,10 @@ def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
 
     ``None`` when *failure* is anything else, so the workflow fails as before.
     """
-    message = failure.details.message
+    details = failure.details
+    if details.error_type != _NON_RETRYABLE_ERROR_TYPE:
+        return None
+    message = details.message
     if message in _SESSION_TOOL_ERRORS:
         return message
     return None
@@ -600,6 +616,12 @@ def execute_node_activity(
 ) -> Dict[str, Any]:
     """Activity that executes a single LangGraph node.
 
+    Runs under the run's workflow session, so a tool call made through
+    :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
+    started the run, and as nobody when no user did.  A refused session
+    (:class:`diagrid.identity.errors.WorkflowSessionError`) fails the activity
+    without retries.
+
     This activity:
     1. Gets the node function from the registry
     2. Reconstructs the state from channel values
@@ -612,12 +634,6 @@ def execute_node_activity(
 
     Returns:
         ExecuteNodeOutput as a dictionary
-
-    Runs under the run's workflow session, so a tool call made through
-    :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
-    started the run, and as nobody when no user did.  A refused session
-    (:class:`diagrid.identity.errors.WorkflowSessionError`) fails the activity
-    without retries.
     """
     node_input = ExecuteNodeInput.from_dict(input_data)
     node_name = node_input.node_name
@@ -773,6 +789,9 @@ def evaluate_condition_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Activity that evaluates a conditional edge.
+
+    Runs under the run's workflow session like :func:`execute_node_activity`,
+    and a refused session likewise fails it without retries.
 
     Args:
         ctx: The workflow activity context

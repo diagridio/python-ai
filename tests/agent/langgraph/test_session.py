@@ -3,6 +3,8 @@
 
 """Node and condition activities run under the run's workflow session."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 from unittest import mock
@@ -27,6 +29,7 @@ from diagrid.agent.langgraph.models import (
     NodeConfig,
 )
 from diagrid.agent.langgraph.workflow import (
+    _SESSION_TOOL_ERRORS,
     agent_workflow,
     clear_registries,
     evaluate_condition_activity,
@@ -35,6 +38,7 @@ from diagrid.agent.langgraph.workflow import (
     register_condition,
     register_node,
 )
+from diagrid.identity import errors as identity_errors
 from diagrid.identity.errors import (
     SessionExpiredError,
     SessionForwardUnsupportedError,
@@ -48,7 +52,11 @@ from diagrid.identity.outbound import (
     reset_current_token,
     set_current_token,
 )
-from diagrid.identity.workflow import SESSION_PROPAGATION, _current_workflow_session
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    _current_workflow_session,
+    map_session_error,
+)
 
 GRANT = "grant-secret-value"
 SIDECAR = "http://127.0.0.1:3500"
@@ -235,6 +243,31 @@ class TestToolCalls:
         execute_node_activity(_Ctx("run-b", grant="grant-b"), _node_input())
         assert [h[SESSION_HEADER] for h in seen] == ["grant-a"] * 2 + ["grant-b"] * 2
 
+    def test_concurrent_runs_never_share_a_session(self):
+        transport, seen = _sent_headers()
+        both_in_node = threading.Barrier(2, timeout=5)
+
+        def node(state: Dict[str, Any]) -> Dict[str, Any]:
+            # Both runs are inside their activity before either calls out.
+            both_in_node.wait()
+            return _calling_node(transport)(state)
+
+        register_node("tool", node)
+        runs = {"run-a": "grant-a", "run-b": "grant-b"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(
+                    execute_node_activity, _Ctx(run, grant=grant), _node_input()
+                )
+                for run, grant in runs.items()
+            ]
+            for future in futures:
+                future.result()
+        assert len(seen) == 4
+        for headers in seen:
+            run = headers[EXECUTION_HEADER].removesuffix("-x")
+            assert headers[SESSION_HEADER] == runs[run]
+
 
 def _refusing_node(status: int, body: Dict[str, Any], challenge: str = ""):
     """A node whose tool call the sidecar refuses with *status*."""
@@ -370,7 +403,7 @@ class TestRunOutput:
             gen.throw(failure)
         output = done.value.value
         assert output["status"] == "error"
-        assert output["error"] == failure.details.message
+        assert output["error"] == f"Node failed: {failure.details.message}"
         assert SessionInvalidError.description in output["error"]
         assert GRANT not in output["error"]
 
@@ -394,6 +427,32 @@ class TestRunOutput:
         assert output["status"] == "error"
         assert failure.details.message in output["error"]
         assert SessionExpiredError.code in output["error"]
+
+    def test_a_retryable_failure_with_the_same_text_still_fails_the_run(self):
+        message = map_session_error(SessionExpiredError()).tool_error
+
+        def node(state):
+            raise ValueError(message)
+
+        register_node("tool", node)
+        failure = _task_failure(execute_node_activity, _node_input())
+        gen = agent_workflow(_workflow_ctx(), _graph_input())
+        gen.send(None)
+        with pytest.raises(task.TaskFailedError):
+            gen.throw(failure)
+
+    def test_every_session_error_type_is_recognised(self):
+        exported = [getattr(identity_errors, name) for name in identity_errors.__all__]
+        session_types = [
+            t
+            for t in exported
+            if isinstance(t, type)
+            and issubclass(t, identity_errors.WorkflowSessionError)
+            and t is not identity_errors.WorkflowSessionError
+        ]
+        assert session_types
+        for error_type in session_types:
+            assert map_session_error(error_type()).tool_error in _SESSION_TOOL_ERRORS
 
     def test_other_failures_still_fail_the_run(self):
         def node(state):
