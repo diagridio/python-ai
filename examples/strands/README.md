@@ -37,6 +37,27 @@ dapr run --app-id strands-agent --resources-path ./resources -- python3 simple_a
 
 The agent has three tools (`search_web`, `calculate`, `get_weather`) and responds to a weather/calculation query. Each LLM call and each tool call becomes a separate durable workflow activity.
 
+### MCP Tool as the User
+
+MCP tool calls that act as the caller. Run it in OneBox with `diagrid dev run`:
+`dapr run` neither verifies users nor grants workflow sessions.
+
+1. Run an MCP server as its own app (`MCP_APP_ID`, default `mcp-server`; MCP
+   at `MCP_METHOD`, default `mcp`) with `requireUser` set, so its sidecar
+   refuses a call that carries no user.
+2. After `uv sync --all-packages --extra strands --extra identity`, start this app:
+   `diagrid dev run --id strands-mcp-user --app-port 8080 -- python3 mcp_as_user.py`
+3. Call `GET /ask?task=...` through the sidecar as a signed-in user, so the
+   request carries `X-Diagrid-User-Token`; a call with no user gets 401.
+
+The first request lists the tools as its caller; the list is reused for later
+callers, and each tool call is still authorized as its own run's user. Every
+request starts its run through the sidecar with the caller's token, so the run
+gets the caller's session, and each tool activity calls `mcp_client_factory`
+with an auth bound to it. A run started by calling the `DurableAgent` directly
+has no user. When the sidecar refuses the run's session, the tool call fails
+without retries and the model sees why as the tool's error.
+
 ### Crash Recovery Test
 
 Demonstrates Dapr workflow durability by crashing the process mid-execution and resuming on restart:

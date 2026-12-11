@@ -25,6 +25,8 @@ from strands.tools.executors._executor import ToolExecutor
 from strands.types._events import TypedEvent, ToolResultEvent
 from strands.types.tools import ToolResult, ToolUse
 
+from diagrid.agent.strands.session import SESSION_PROPAGATION
+
 logger = logging.getLogger(__name__)
 
 
@@ -159,10 +161,11 @@ class DaprWorkflowToolExecutor(ToolExecutor):
             }
 
             try:
-                # Call the Dapr activity
+                # Call the Dapr activity; it runs the tool as the run's user
                 result = await self._workflow_context.call_activity(
                     activity_name,
                     input=activity_input,
+                    propagation=SESSION_PROPAGATION,
                 )
 
                 # Convert activity result back to ToolResult
