@@ -3,10 +3,10 @@
 
 """Run Strands tool activities as the workflow run's user.
 
-Strands' ``MCPClient`` sends requests from its own thread, which cannot see the
-activity's session, so with an ``mcp_client_factory`` each MCP tool activity
-builds its own client from ``mcp_client_factory(DiagridIdentityAuth(session))``
-and stops it after the call.  A 401 or 403 answered to the session fails the
+A shared ``MCPClient`` sends requests from a thread started long before the
+activity, so it cannot carry the activity's session.  With an
+``mcp_client_factory`` each MCP tool activity builds its own client from
+``mcp_client_factory(DiagridIdentityAuth(session))`` and stops it after the call.  A 401 or 403 answered to the session fails the
 activity as non-retryable; the workflow hands the model that as a tool error.
 """
 
@@ -71,6 +71,7 @@ async def _run_on_own_client(
     auth = SessionAuth(session)
     client = factory(auth)
     events: list[Any] = []
+    rejected: Optional[int] = None
     try:
         await asyncio.to_thread(client.start)
         try:
@@ -79,14 +80,18 @@ async def _run_on_own_client(
             )
             events = await _collect(own.stream(tool_use, {}))
         finally:
+            # A refusal of the session teardown on stop must not discard a
+            # call that already ran, so only refusals before it count.
+            rejected = auth.rejected_status
             await asyncio.to_thread(client.stop, None, None, None)
     except Exception:
-        if auth.rejected_status is None:
+        rejected = auth.rejected_status if rejected is None else rejected
+        if rejected is None:
             raise
-    if auth.rejected_status is not None:
+    if rejected is not None:
         raise NonRetryableError(
             f"tool {tool.tool_name} could not act as the run's user: the sidecar "
-            f"refused its workflow session (HTTP {auth.rejected_status})"
+            f"refused its workflow session (HTTP {rejected})"
         )
     return events
 
@@ -97,7 +102,9 @@ async def run_tool(
     session: Optional[WorkflowSession],
     mcp_client_factory: Optional[McpClientFactory] = None,
 ) -> list[Any]:
-    """Stream *tool* for one activity, inside ``workflow_session``; return its events.
+    """Stream *tool* for one activity and return its events.
+
+    Call it inside ``workflow_session(ctx)`` and pass the session it yields.
 
     Raises:
         NonRetryableError: the sidecar refused the run's session.

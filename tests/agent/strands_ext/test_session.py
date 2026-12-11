@@ -26,6 +26,7 @@ from diagrid.agent.strands.runner import DaprWorkflowAgentRunner  # noqa: E402
 from diagrid.agent.strands.session import (  # noqa: E402
     SESSION_PROPAGATION,
     NonRetryableError,
+    run_tool,
     session_error_result,
 )
 from diagrid.agent.strands.workflow import DaprAgentWorkflow  # noqa: E402
@@ -39,30 +40,41 @@ GRANT = "grant-secret-value"
 class FakeMCPClient:
     """Stands in for ``MCPClient``: records start, stop and tool calls."""
 
-    def __init__(self, auth: Any = None, reject: int | None = None) -> None:
-        self.auth, self.reject, self.calls = auth, reject, []
+    def __init__(
+        self, auth: Any = None, reject: int | None = None, on: str = "start"
+    ) -> None:
+        self.auth, self.reject, self.on, self.calls = auth, reject, on, []
         self.started = self.stopped = False
 
-    def start(self) -> None:
-        if self.reject:
+    def _refuse(self, stage: str) -> bool:
+        if self.reject and self.on == stage:
             self.auth.rejected_status = self.reject
+            return True
+        return False
+
+    def start(self) -> None:
+        if self._refuse("start"):
             raise RuntimeError("the client initialization failed")
         self.started = True
 
     def stop(self, *exc_info: Any) -> None:
+        self._refuse("stop")
         self.stopped = True
 
     async def call_tool_async(self, tool_use_id: str, name: str, **kwargs: Any):
         self.calls.append(name)
+        if self._refuse("call"):
+            # Strands turns a failed call into an error result, not an exception.
+            return {"toolUseId": tool_use_id, "status": "error", "content": []}
         return {"toolUseId": tool_use_id, "content": [{"text": f"{name} ok"}]}
 
 
 class Factory(list):
-    def __init__(self, reject: int | None = None) -> None:
-        self.reject = reject
+    def __init__(self, reject: int | None = None, on: str = "start") -> None:
+        self.reject, self.on = reject, on
 
     def __call__(self, auth: Any) -> FakeMCPClient:
-        self.append(FakeMCPClient(auth, self.reject))
+        self.append(FakeMCPClient(auth, self.reject, self.on))
         return self[-1]
 
 
@@ -178,6 +190,40 @@ def test_a_refused_session_is_non_retryable_and_shown_to_the_model(build, caplog
     call = _tool_calls(calls)[0]
     with pytest.raises(NonRetryableError, match="HTTP 403"):
         call["fn"](ActivityCtx(GRANT), call["input"])
+
+
+TOOL_USE = {"toolUseId": "t1", "name": "whoami", "input": {}}
+SESSION = WorkflowSession(GRANT, "exec-1")
+
+
+def test_a_refusal_during_the_call_is_non_retryable_and_stops_the_client():
+    factory = Factory(reject=401, on="call")
+    with pytest.raises(NonRetryableError, match="HTTP 401") as raised:
+        asyncio.run(run_tool(_mcp_tool(), TOOL_USE, SESSION, factory))
+    assert GRANT not in str(raised.value)
+    assert factory[0].calls == ["whoami"] and factory[0].stopped
+
+
+def test_a_refusal_while_stopping_keeps_the_result_of_a_call_that_ran():
+    factory = Factory(reject=403, on="stop")
+    events = asyncio.run(run_tool(_mcp_tool(), TOOL_USE, SESSION, factory))
+    assert "whoami ok" in str(events[-1]) and factory[0].stopped
+
+
+def test_any_other_failure_is_raised_as_is_and_stops_the_client():
+    class Broken(FakeMCPClient):
+        async def call_tool_async(self, *args: Any, **kwargs: Any):
+            raise ValueError("boom")
+
+    clients: list[Any] = []
+
+    def factory(auth: Any) -> Any:
+        clients.append(Broken(auth))
+        return clients[-1]
+
+    with pytest.raises(ValueError, match="boom"):
+        asyncio.run(run_tool(_mcp_tool(), TOOL_USE, SESSION, factory))
+    assert clients[0].stopped
 
 
 def test_other_activity_failures_still_fail_the_workflow():
