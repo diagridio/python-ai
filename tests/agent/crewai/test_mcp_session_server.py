@@ -216,6 +216,25 @@ def test_a_redirect_off_the_sidecar_carries_no_session(
         assert SESSION_HEADER not in headers and EXECUTION_HEADER not in headers
 
 
+def test_a_listing_redirected_off_the_sidecar_carries_no_session(
+    sidecar_url, monkeypatch, off_origin_hits
+):
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    agent = Agent(
+        role="r",
+        goal="g",
+        backstory="b",
+        llm="openai/gpt-4o-mini",
+        mcps=[MCPServerHTTP(url=f"{sidecar_url}/redirect-mcp")],
+    )
+    off_origin_hits.clear()
+    with workflow_session(SessionCtx("grant-a", "exec-a")):
+        assert [t.name for t in resolve_session_mcp_tools(agent)]
+    assert off_origin_hits, "the redirect was not followed"
+    for headers in off_origin_hits:
+        assert SESSION_HEADER not in headers and EXECUTION_HEADER not in headers
+
+
 def test_user_server_lists_tools_only_as_the_user(sidecar_url, monkeypatch):
     monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
     agent = Agent(
