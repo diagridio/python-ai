@@ -12,6 +12,7 @@ caller's ``X-Diagrid-User-Token``; else nothing.  They only go to the sidecar:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -19,6 +20,7 @@ from typing import Dict, Generator, Optional, Set, Union
 
 import httpx2
 
+from diagrid.identity.errors import WorkflowSessionError, _session_error_for
 from diagrid.identity.outbound import USER_TOKEN_HEADER, _outbound_identity_headers
 from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
 
@@ -35,7 +37,11 @@ _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
 _ORIGIN_EXTENSION = "diagrid_identity_origin"
 _AUTH_EXTENSION = "diagrid_identity_auth"
 
-__all__ = ["DiagridIdentityAuth", "workflow_session_headers"]
+__all__ = [
+    "DiagridIdentityAuth",
+    "session_error_from_response",
+    "workflow_session_headers",
+]
 
 _warned: Set[str] = set()
 _warn_lock = threading.Lock()
@@ -137,6 +143,56 @@ def _set_credentials(
             " gets them; call other services through it with service invocation",
             target,
         )
+
+
+def _may_be_session_error(request: httpx2.Request, status: int) -> bool:
+    """Whether *request* carried a session and the answer can refuse it."""
+    return status in (401, 403) and SESSION_HEADER in request.headers
+
+
+def _body_code(body: bytes) -> Optional[str]:
+    """The ``error`` field of a JSON *body*, else ``None``."""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return None
+    code = payload.get("error") if isinstance(payload, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def _raw_body_code(headers: httpx2.Headers, raw: bytes) -> Optional[str]:
+    """:func:`_body_code` for a body still in its ``Content-Encoding``."""
+    try:
+        body = httpx2.Response(200, headers=headers, content=raw).content
+    except httpx2.DecodingError:
+        return None
+    return _body_code(body)
+
+
+def session_error_from_response(
+    response: httpx2.Response,
+) -> Optional[WorkflowSessionError]:
+    """The :class:`WorkflowSessionError` for *response*, else ``None``.
+
+    Only a 401 or 403 answering a request that carried the workflow session
+    maps; every other response gives ``None``.  The ``Client`` and
+    ``AsyncClient`` factories raise it themselves, so this is for a client
+    using :func:`workflow_session_headers` or a request hook.  Read the
+    response first: an unread 403 body cannot name its ``workflow.*`` code.
+    """
+    try:
+        request = response.request
+    except RuntimeError:
+        return None
+    if not _may_be_session_error(request, response.status_code):
+        return None
+    try:
+        code = _body_code(response.content)
+    except httpx2.ResponseNotRead:
+        code = None
+    return _session_error_for(
+        response.status_code, response.headers.get("www-authenticate", ""), code
+    )
 
 
 class DiagridIdentityAuth(httpx2.Auth):
