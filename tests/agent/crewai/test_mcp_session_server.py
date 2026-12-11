@@ -32,6 +32,7 @@ from diagrid.identity.workflow import workflow_session
 from .session_ctx import SessionCtx
 
 REVOKED = "revoked-grant"
+FORBIDDEN = "forbidden-grant"  # the server refuses with a plain 403
 _HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER, "x-trace")
 NO_SESSION = b'{"error": "workflow.no_session"}'
 # The same server under another origin: a redirect there leaves the sidecar.
@@ -73,6 +74,10 @@ def _fake_sidecar(off_origin_hits):
             # /user-mcp is a server that requires a user.
             if scope["path"] == "/user-mcp" and grant is None:
                 await send({"type": "http.response.start", "status": 401})
+                await send({"type": "http.response.body", "body": b""})
+                return
+            if grant == FORBIDDEN.encode():
+                await send({"type": "http.response.start", "status": 403})
                 await send({"type": "http.response.body", "body": b""})
                 return
             if grant == REVOKED.encode():
@@ -179,6 +184,19 @@ def test_refused_session_fails_non_retryably(server_config):
     with pytest.raises(NonRetryableError, match=r"workflow\.no_session") as raised:
         execute_tool_activity(SessionCtx(REVOKED), payload)
     assert REVOKED not in str(raised.value)
+
+
+def test_a_plain_403_is_an_ordinary_tool_failure(server_config):
+    """A 403 without a ``workflow.*`` code is not a refused session: no NonRetryable."""
+    payload = ExecuteToolInput(
+        tool_call=ToolCall(id="c1", name="whoami", args={}),
+        agent_role="r",
+        session_id="s",
+    ).to_dict()
+    output = execute_tool_activity(SessionCtx(FORBIDDEN), payload)
+    result = ExecuteToolOutput.from_dict(output)
+    assert result.tool_result.error and result.tool_result.result is None
+    assert FORBIDDEN not in result.tool_result.error
 
 
 def test_a_redirect_off_the_sidecar_carries_no_session(
