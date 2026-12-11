@@ -14,6 +14,9 @@ from dapr.ext.workflow import (
     RetryPolicy,
     TaskFailedError,
 )
+
+# Private module: dapr 1.19.0 (our floor) does not re-export NonRetryableError
+# from dapr.ext.workflow. Move to the public import once it does.
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 
 from diagrid.identity.workflow import SESSION_PROPAGATION, workflow_session
