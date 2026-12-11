@@ -1,3 +1,4 @@
+import json
 import logging
 from types import SimpleNamespace
 from unittest import mock
@@ -60,12 +61,12 @@ def user_token():
     reset_current_token(token)
 
 
-def _tool_call(name, call_id="call-1"):
+def _tool_call(name, arguments="{}"):
     return {
         "tool_call": {
-            "id": call_id,
+            "id": "call-1",
             "type": "function",
-            "function": {"name": name, "arguments": "{}"},
+            "function": {"name": name, "arguments": arguments},
         },
         "instance_id": "run-1",
     }
@@ -167,3 +168,83 @@ def test_run_tool_sets_the_session_headers(grant, expected, user_token):
 
     assert result["content"] == "ok"
     assert seen == [expected]
+
+
+class _RecordingSidecar:
+    """Stands in for the sidecar's MCP proxy: a real MCP server on loopback.
+
+    Records the headers of every HTTP request it receives.
+    """
+
+    def __init__(self):
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("tools", stateless_http=True)
+
+        @server.tool()
+        def echo(text: str) -> str:
+            """Echo the text back."""
+            return text
+
+        self.requests = []
+        self._app = server.streamable_http_app()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            self.requests.append(
+                {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+            )
+        await self._app(scope, receive, send)
+
+
+@pytest.fixture
+def sidecar():
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    app = _RecordingSidecar()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "MCP server did not start"
+        time.sleep(0.01)
+    host, port = sock.getsockname()
+    app.url = f"http://{host}:{port}/mcp"
+    yield app
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.mark.parametrize(
+    ("grant", "expected"),
+    [(GRANT, SESSION_HEADERS), (None, {})],
+    ids=["run-with-user", "run-without-user"],
+)
+def test_mcp_tool_call_carries_the_session_on_the_wire(
+    sidecar, grant, expected, user_token
+):
+    import asyncio
+
+    mcp = _mcp_client(False)
+    asyncio.run(mcp.connect_streamable_http("tools", sidecar.url))
+    agent = _agent(mcp.get_all_tools(), session_tool_call_headers(mcp))
+    sidecar.requests.clear()
+
+    result = agent.run_tool(
+        _ActivityCtx(grant), _tool_call("ToolsEcho", '{"text": "pong"}')
+    )
+
+    assert json.loads(result["content"])["structuredContent"] == {"result": "pong"}
+    assert sidecar.requests, "the tool call reached no server"
+    for headers in sidecar.requests:
+        sent = {name: headers.get(name) for name in (SESSION_HEADER, EXECUTION_HEADER)}
+        assert sent == {SESSION_HEADER: None, EXECUTION_HEADER: None, **expected}
+        assert "x-diagrid-user-token" not in headers
+        assert "user-token-value" not in headers.values()
