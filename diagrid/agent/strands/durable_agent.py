@@ -25,6 +25,7 @@ from diagrid.agent.strands.session import (
     SESSION_PROPAGATION,
     McpClientFactory,
     NonRetryableError,
+    require_identity_extra,
     run_tool,
     session_error_result,
 )
@@ -97,8 +98,10 @@ class DurableAgent:
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
                 Build its transport on ``diagrid.identity.http.AsyncClient`` so a
-                refused session fails the call as non-retryable.
+                refused session fails the call as non-retryable.  Needs the
+                ``identity`` extra; without it this raises ``ImportError``.
         """
+        require_identity_extra(mcp_client_factory)
         self._agent = agent
         self._name = name
         self._mcp_client_factory = mcp_client_factory

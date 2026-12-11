@@ -16,6 +16,7 @@ and the activity then fails as non-retryable with the model-visible text from
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
@@ -41,11 +42,30 @@ logger = logging.getLogger(__name__)
 
 McpClientFactory = Callable[["DiagridIdentityAuth"], "MCPClient"]
 
+IDENTITY_EXTRA_MODULE = "httpx2"
+
 __all__ = [
     "SESSION_PROPAGATION",
     "McpClientFactory",
     "NonRetryableError",
+    "require_identity_extra",
 ]
+
+
+def require_identity_extra(mcp_client_factory: Optional[McpClientFactory]) -> None:
+    """Fail at construction, not on the first tool call, without the identity extra.
+
+    Raises:
+        ImportError: *mcp_client_factory* is set and ``diagrid[identity]`` is
+            not installed.
+    """
+    if mcp_client_factory is None:
+        return
+    if importlib.util.find_spec(IDENTITY_EXTRA_MODULE) is None:
+        raise ImportError(
+            "mcp_client_factory needs the identity extra: "
+            "pip install 'diagrid[identity]'"
+        )
 
 
 def _is_mcp_tool(tool: Any) -> bool:

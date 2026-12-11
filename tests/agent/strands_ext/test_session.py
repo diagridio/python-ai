@@ -19,6 +19,10 @@ from dapr.ext.workflow._durabletask.internal import helpers  # noqa: E402
 from mcp.types import Tool  # noqa: E402
 from strands.tools.mcp import MCPAgentTool  # noqa: E402
 
+from diagrid.agent.strands.activities import (  # noqa: E402
+    ToolActivityRegistry,
+    create_tool_activity,
+)
 from diagrid.agent.strands.durable_agent import DurableAgent  # noqa: E402
 from diagrid.agent.strands.executor import DaprWorkflowToolExecutor  # noqa: E402
 from diagrid.agent.strands.runner import DaprWorkflowAgentRunner  # noqa: E402
@@ -304,3 +308,23 @@ def test_agent_workflow_runs_the_agent_with_session_propagation(caplog):
     assert output["result"] == "done"
     assert calls[0]["propagation"] == SESSION_PROPAGATION
     assert "tool=whoami | runs on a shared MCPClient" in caplog.text
+
+
+def _without_identity_extra() -> Any:
+    return patch("importlib.util.find_spec", return_value=None)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda f: DurableAgent(MagicMock(), name="who", mcp_client_factory=f),
+        lambda f: DaprWorkflowAgentRunner(
+            MagicMock(), name="who", mcp_client_factory=f
+        ),
+        lambda f: ToolActivityRegistry(mcp_client_factory=f),
+        lambda f: create_tool_activity(_mcp_tool(), mcp_client_factory=f),
+    ],
+)
+def test_a_factory_without_the_identity_extra_fails_at_construction(build):
+    with _without_identity_extra(), pytest.raises(ImportError, match="identity"):
+        build(Factory())

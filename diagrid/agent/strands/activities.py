@@ -13,7 +13,11 @@ from typing import Any, TypeVar
 
 from strands.types.tools import AgentTool, ToolUse
 
-from diagrid.agent.strands.session import McpClientFactory, run_tool
+from diagrid.agent.strands.session import (
+    McpClientFactory,
+    require_identity_extra,
+    run_tool,
+)
 from diagrid.identity.workflow import workflow_session
 
 logger = logging.getLogger(__name__)
@@ -117,6 +121,7 @@ def create_tool_activity(
     Returns:
         A DaprToolActivity instance
     """
+    require_identity_extra(mcp_client_factory)
     activity_name = f"{activity_prefix}{tool.tool_name}"
 
     return DaprToolActivity(
@@ -249,6 +254,7 @@ class ToolActivityRegistry:
             default_retry_policy: Default retry policy for activities
             mcp_client_factory: Builds a per-activity, session-bound ``MCPClient``
         """
+        require_identity_extra(mcp_client_factory)
         self.activity_prefix = activity_prefix
         self.default_retry_policy = default_retry_policy
         self.mcp_client_factory = mcp_client_factory
