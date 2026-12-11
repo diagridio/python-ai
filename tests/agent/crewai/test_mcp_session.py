@@ -134,15 +134,19 @@ def test_listing_uses_a_transport_bound_to_the_current_session():
 
 def test_resolve_wraps_only_http_servers(caplog):
     http = _server()
+    http.cache_tools_list = True
     agent = mock.Mock(mcps=[http, MCPServerSSE(url="http://sse")])
     with mock.patch.object(
         _SessionResolver, "resolve", return_value=[_native()]
     ) as resolve:
         tools = resolve_session_mcp_tools(agent)
 
+    # CrewAI's listing cache is shared by every user, so it is never used.
     (listed,) = resolve.call_args.args[0]
-    assert listed is http
+    assert listed.url == http.url and listed.cache_tools_list is False
+    assert http.cache_tools_list is True
     assert [t.server for t in tools] == [http]
+    assert tools[0]._new_client(None).cache_tools_list is False
     assert "MCPServerSSE" in caplog.text
 
 
@@ -243,9 +247,72 @@ def test_llm_activity_lists_session_tools_under_the_session(monkeypatch):
     assert [t["function"]["name"] for t in tools] == ["t_grant-a"]
 
 
+def _llm_input():
+    return CallLlmInput(
+        agent_config=AgentConfig(role="r", goal="g", backstory="b", model="m"),
+        task_config=TaskConfig(description="d", expected_output="e"),
+        messages=[Message(role=MessageRole.USER, content="hi")],
+    ).to_dict()
+
+
+def test_llm_activity_lists_once_per_run(monkeypatch):
+    source = mock.Mock(return_value=[ToolDefinition(name="t", description="d")])
+    workflow_mod.register_tool_source(source)
+    completion = mock.Mock(side_effect=RuntimeError("stop"))
+    monkeypatch.setattr("litellm.completion", completion)
+    for ctx in (SessionCtx("g", instance="run-a"), SessionCtx("g", instance="run-a")):
+        with pytest.raises(RuntimeError, match="stop"):
+            workflow_mod.call_llm_activity(ctx, _llm_input())
+    assert source.call_count == 1
+    with pytest.raises(RuntimeError, match="stop"):
+        workflow_mod.call_llm_activity(SessionCtx("g", instance="run-b"), _llm_input())
+    assert source.call_count == 2
+
+
+def _tool_call(name):
+    return ExecuteToolInput(
+        tool_call=ToolCall(id="c1", name=name, args={}),
+        agent_role="r",
+        session_id="s",
+    ).to_dict()
+
+
+def test_a_run_cannot_call_a_tool_only_another_run_listed(monkeypatch):
+    from diagrid.identity.workflow import _current_workflow_session
+
+    def source():
+        # Only grant-a's user is shown the tool.
+        if _current_workflow_session().grant != "grant-a":
+            return []
+        register_tool("secret", lambda: "found")
+        return [ToolDefinition(name="secret", description="d")]
+
+    workflow_mod.register_tool_source(source)
+    ctx_a = SessionCtx("grant-a", instance="run-a")
+    out = execute_tool_activity(ctx_a, _tool_call("secret"))
+    assert ExecuteToolOutput.from_dict(out).tool_result.result == "found"
+
+    ctx_b = SessionCtx("grant-b", instance="run-b")
+    out = execute_tool_activity(ctx_b, _tool_call("secret"))
+    result = ExecuteToolOutput.from_dict(out).tool_result
+    assert result.result is None and "not found" in result.error
+
+
+def test_static_tools_skip_the_listing():
+    source = mock.Mock(return_value=[])
+    workflow_mod.register_tool_source(source)
+    register_tool("static", lambda: "ok")
+    out = execute_tool_activity(SessionCtx("g"), _tool_call("static"))
+    assert ExecuteToolOutput.from_dict(out).tool_result.result == "ok"
+    source.assert_not_called()
+
+
 def test_missing_tool_is_listed_again(monkeypatch):
     workflow_mod.register_tool_source(
-        lambda: register_tool("lookup", lambda: "found") or []
+        lambda: (
+            register_tool("lookup", lambda: "found")
+            or [ToolDefinition(name="lookup", description="d")]
+        )
     )
     payload = ExecuteToolInput(
         tool_call=ToolCall(id="c1", name="lookup", args={}),

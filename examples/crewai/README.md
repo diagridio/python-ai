@@ -65,6 +65,8 @@ Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROP
 - When the sidecar refuses the run's session, the activity fails without a retry and the model sees why as the tool's error. Any other 401 or 403 is an ordinary tool failure.
 - Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none, and neither does a redirect off the sidecar.
 - Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, so the model sees the tools the server shows that user. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
+- A run lists once per replica, on its first LLM call, and reuses that listing for later turns; a tool call is listed again only when it names a tool the stored listing lacks. `cache_tools_list` is ignored, because CrewAI's cache is keyed by URL alone and would show one user's tools to another.
+- A run can call only tools its own listing showed, never one another run's listing registered on the same replica. The listing is not an access check, though: the MCP server must still authorize every tool call itself.
 
 ## What It Does
 

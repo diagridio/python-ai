@@ -181,9 +181,8 @@ class SessionMCPTool:
 
     def _new_client(self, session: Optional[WorkflowSession]) -> MCPClient:
         transport, _ = _session_transport(self._server, session)
-        return MCPClient(
-            transport=transport, cache_tools_list=self._server.cache_tools_list
-        )
+        # CrewAI's tool-list cache is keyed by URL alone, so it is never used.
+        return MCPClient(transport=transport, cache_tools_list=False)
 
     def _run(self, **kwargs: Any) -> Any:
         session = _current_workflow_session()
@@ -210,6 +209,7 @@ def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
     listing carries the run's session, so a server that requires a user
     shows that user's tools.  A server that refuses or fails the listing is
     skipped with a warning.  Other ``mcps`` entries are skipped.
+    ``cache_tools_list`` is ignored: CrewAI's cache is shared across users.
     """
     resolver = _SessionResolver(agent=agent, logger=Logger(verbose=False))
     tools: List[SessionMCPTool] = []
@@ -220,8 +220,11 @@ def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
                 type(server).__name__,
             )
             continue
+        # CrewAI caches a listing per URL for every caller in the process, so
+        # with ``cache_tools_list`` one user's tools would be shown to another.
+        uncached = server.model_copy(update={"cache_tools_list": False})
         try:
-            listed = resolver.resolve([server])
+            listed = resolver.resolve([uncached])
         except Exception as exc:
             refused = find_session_error(exc)
             logger.warning("skipping MCP server %s: %s", server.url, refused or exc)
