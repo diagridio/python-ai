@@ -113,6 +113,12 @@ class TestString:
         with acting_as(token):
             assert resolve() == token
 
+    def test_deeply_nested_payload_skips_the_checks(self) -> None:
+        payload = base64.urlsafe_b64encode(b"[" * 100_000).rstrip(b"=").decode()
+        token = f"header.{payload}.signature"
+        with acting_as(token):
+            assert resolve() == token
+
     def test_stale_string_is_refused(self) -> None:
         with acting_as(STALE):
             with pytest.raises(UserTokenRejectedError) as excinfo:
