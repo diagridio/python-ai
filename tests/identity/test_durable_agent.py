@@ -305,7 +305,5 @@ def test_refused_session_escapes_run_tool_as_a_cancellation(sidecar, user_token)
     sidecar.refuse = True
 
     with pytest.raises(asyncio.CancelledError):
-        agent.run_tool(
-            _ActivityCtx(GRANT), _tool_call("ToolsEcho", '{"text": "pong"}')
-        )
+        agent.run_tool(_ActivityCtx(GRANT), _tool_call("ToolsEcho", '{"text": "pong"}'))
     assert any(SESSION_HEADER in headers for headers in sidecar.requests)
