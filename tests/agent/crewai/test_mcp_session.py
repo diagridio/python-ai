@@ -112,21 +112,26 @@ class TestSessionMCPTool:
 def test_resolve_wraps_only_http_servers(caplog):
     http = _server()
     agent = mock.Mock(mcps=[http, MCPServerSSE(url="http://sse")])
-    agent.get_mcp_tools.return_value = [_native()]
 
-    tools = resolve_session_mcp_tools(agent)
+    with mock.patch.object(
+        mcp_session, "_list_tools", return_value=[_native()]
+    ) as list_tools:
+        tools = resolve_session_mcp_tools(agent)
 
-    (listed,) = agent.get_mcp_tools.call_args.args[0]
-    assert listed.url == http.url
+    (call,) = list_tools.call_args_list
+    assert call.args[0] is agent
+    assert call.args[1].url == http.url
     assert [t.server for t in tools] == [http]
     assert "MCPServerSSE" in caplog.text
 
 
 def test_resolve_skips_a_server_that_fails_the_listing(caplog):
     agent = mock.Mock(mcps=[_server()])
-    agent.get_mcp_tools.side_effect = ConnectionError("401")
 
-    assert resolve_session_mcp_tools(agent) == []
+    with mock.patch.object(
+        mcp_session, "_list_tools", side_effect=ConnectionError("401")
+    ):
+        assert resolve_session_mcp_tools(agent) == []
     assert "skipping MCP server" in caplog.text
 
 

@@ -9,19 +9,37 @@ CrewAI's ``MCPServerHTTP`` takes only a static ``headers`` dict.  Each
 workflow session, and builds a fresh MCP client from the copy.  The user's
 config is never changed, so concurrent runs never see each other's headers.
 
+The MCP client never follows a redirect.  httpx strips only
+``Authorization`` when a redirect leaves the origin, so a 3xx from the target
+app would otherwise hand the session headers to whatever host it names.  A
+redirect fails the call instead; listing and calling both use this client.
+
 Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any, Dict, List
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict, List, Tuple, Union
 
+import httpx
 from crewai.mcp.client import MCPClient
-from crewai.mcp.config import MCPServerHTTP
-from crewai.mcp.exceptions import AUTH_STATUS_CODES, find_http_status
+from crewai.mcp.config import MCPServerConfig, MCPServerHTTP
+from crewai.mcp.exceptions import (
+    AUTH_STATUS_CODES,
+    find_http_status,
+    find_transport_failure,
+    raise_connection_failure,
+)
 from crewai.mcp.tool_resolver import MCPToolResolver
+from crewai.mcp.transports.http import HTTPTransport
+from crewai.mcp.transports.sse import SSETransport
+from crewai.mcp.transports.stdio import StdioTransport
 from crewai.tools.mcp_native_tool import MCPNativeTool
+from mcp.client.streamable_http import streamable_http_client
+from typing_extensions import Self
 
 from diagrid.identity.auth import CREDENTIAL_HEADERS, workflow_session_headers
 
@@ -54,9 +72,94 @@ def session_server_config(server: MCPServerHTTP) -> MCPServerHTTP:
     return server.model_copy(update={"headers": headers})
 
 
+# The timeouts crewai's HTTPTransport passes to the MCP SDK.
+_CONNECT_TIMEOUT_SECONDS = 30.0
+_TIMEOUT = httpx.Timeout(30.0, read=300.0)
+
+
+@asynccontextmanager
+async def _no_redirect_streams(
+    url: str, headers: Dict[str, str]
+) -> AsyncIterator[Tuple[Any, Any, Any]]:
+    client = httpx.AsyncClient(
+        headers=headers or None, timeout=_TIMEOUT, follow_redirects=False
+    )
+    async with client:
+        async with streamable_http_client(
+            url, http_client=client, terminate_on_close=True
+        ) as streams:
+            yield streams
+
+
+class _SessionHTTPTransport(HTTPTransport):
+    """crewai's HTTPTransport on an httpx client that never follows redirects.
+
+    ``connect`` mirrors ``HTTPTransport.connect`` (crewai 1.15.x, pinned
+    ``<1.16``), which offers no way to pass the client in.
+    """
+
+    async def connect(self) -> Self:
+        if self._connected:
+            return self
+        self._transport_context = _no_redirect_streams(self.url, self.headers)
+        try:
+            read, write, _ = await asyncio.wait_for(
+                self._transport_context.__aenter__(),
+                timeout=_CONNECT_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as e:
+            teardown_error = await self._close_transport_context(e)
+            if find_http_status(e, teardown_error) is not None:
+                raise_connection_failure(
+                    f"Failed to connect to MCP server: {e}", e, teardown_error
+                )
+            raise ConnectionError(
+                "Transport context entry timed out after 30 seconds. "
+                "Server may be slow or unreachable."
+            ) from e
+        except asyncio.CancelledError as e:
+            teardown_error = await self._close_transport_context(e)
+            if find_http_status(e, teardown_error) is not None:
+                raise_connection_failure(
+                    f"Failed to connect to MCP server: {e}", e, teardown_error
+                )
+            if (failure := find_transport_failure(teardown_error)) is not None:
+                raise failure from e
+            raise
+        except (Exception, BaseExceptionGroup) as e:
+            teardown_error = await self._close_transport_context(e)
+            raise_connection_failure(
+                f"Failed to connect to MCP server: {e}", e, teardown_error
+            )
+        self._set_streams(read=read, write=write)
+        return self
+
+
+class _SessionToolResolver(MCPToolResolver):
+    """Lists ``MCPServerHTTP`` tools through :class:`_SessionHTTPTransport`."""
+
+    @staticmethod
+    def _create_transport(
+        mcp_config: MCPServerConfig,
+    ) -> Tuple[Union[StdioTransport, HTTPTransport, SSETransport], str]:
+        if not isinstance(mcp_config, MCPServerHTTP):
+            return MCPToolResolver._create_transport(mcp_config)
+        transport = _SessionHTTPTransport(
+            url=mcp_config.url,
+            headers=mcp_config.headers,
+            streamable=mcp_config.streamable,
+        )
+        return transport, MCPToolResolver._extract_server_name(mcp_config.url)
+
+
 def _new_client(server: MCPServerHTTP) -> MCPClient:
-    transport, _ = MCPToolResolver._create_transport(server)
+    transport, _ = _SessionToolResolver._create_transport(server)
     return MCPClient(transport=transport, cache_tools_list=server.cache_tools_list)
+
+
+def _list_tools(agent: Any, server: MCPServerHTTP) -> List[Any]:
+    resolver = _SessionToolResolver(agent=agent, logger=agent._logger)
+    return resolver.resolve([server])
 
 
 def _is_auth_refusal(exc: BaseException) -> bool:
@@ -125,7 +228,7 @@ def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
             )
             continue
         try:
-            listed = agent.get_mcp_tools([session_server_config(server)])
+            listed = _list_tools(agent, session_server_config(server))
         except Exception as exc:
             logger.warning("skipping MCP server %s: %s", server.url, exc)
             continue

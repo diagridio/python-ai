@@ -4,6 +4,7 @@
 """MCP tool calls through a local fake sidecar that serves an MCP server."""
 
 import json
+from urllib.parse import parse_qs, quote
 import socket
 import threading
 import time
@@ -51,6 +52,18 @@ def _fake_sidecar():
             grant = headers.get(SESSION_HEADER.encode())
             # /user-mcp is a server that requires a user.
             no_user = scope["path"] == "/user-mcp" and grant is None
+            if scope["path"] == "/moved-mcp":
+                # A target app that redirects the call to another origin.
+                to = parse_qs(scope["query_string"].decode())["to"][0]
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 307,
+                        "headers": [(b"location", to.encode())],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b""})
+                return
             if no_user or grant == REVOKED.encode():
                 await send({"type": "http.response.start", "status": 401})
                 await send({"type": "http.response.body", "body": b""})
@@ -61,25 +74,42 @@ def _fake_sidecar():
     return app
 
 
-@pytest.fixture(scope="module")
-def sidecar_url():
+def _serve(app):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = uvicorn.Config(
-        _fake_sidecar(), host="127.0.0.1", port=port, log_level="error"
-    )
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started:
         if time.monotonic() > deadline:
-            pytest.fail("fake sidecar did not start")
+            pytest.fail("fake server did not start")
         time.sleep(0.05)
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     thread.join(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def sidecar_url():
+    yield from _serve(_fake_sidecar())
+
+
+@pytest.fixture(scope="module")
+def elsewhere():
+    """Another origin; records the headers of every request it receives."""
+    seen = []
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            seen.append({k.decode(): v.decode() for k, v in scope["headers"]})
+            await send({"type": "http.response.start", "status": 404})
+            await send({"type": "http.response.body", "body": b""})
+
+    for url in _serve(app):
+        yield url, seen
 
 
 @pytest.fixture
@@ -162,3 +192,47 @@ def test_user_server_lists_tools_only_as_the_user(sidecar_url, monkeypatch):
         (tool,) = resolve_session_mcp_tools(agent)
         seen = json.loads(tool._run())
     assert seen[SESSION_HEADER] == "grant-u"
+
+
+def _assert_no_credentials_reached(seen):
+    for headers in seen:
+        for name in (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER):
+            assert name not in headers, f"{name} followed a redirect"
+
+
+def test_tool_call_does_not_follow_a_redirect(sidecar_url, elsewhere, monkeypatch):
+    target, seen = elsewhere
+    seen.clear()
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    config = MCPServerHTTP(url=f"{sidecar_url}/moved-mcp?to={quote(target + '/mcp')}")
+    native = MCPNativeTool(
+        client_factory=lambda: pytest.fail("the shared client factory was used"),
+        tool_name="whoami",
+        tool_schema={"description": "who am I"},
+        server_name="fake",
+    )
+    tool = SessionMCPTool(native, config)
+    with workflow_session(SessionCtx("grant-r", "exec-r")):
+        with pytest.raises(Exception):
+            tool._run()
+    _assert_no_credentials_reached(seen)
+    assert seen == []
+
+
+def test_listing_does_not_follow_a_redirect(sidecar_url, elsewhere, monkeypatch):
+    target, seen = elsewhere
+    seen.clear()
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    agent = Agent(
+        role="r",
+        goal="g",
+        backstory="b",
+        llm="openai/gpt-4o-mini",
+        mcps=[
+            MCPServerHTTP(url=f"{sidecar_url}/moved-mcp?to={quote(target + '/mcp')}")
+        ],
+    )
+    with workflow_session(SessionCtx("grant-r", "exec-r")):
+        assert resolve_session_mcp_tools(agent) == []
+    _assert_no_credentials_reached(seen)
+    assert seen == []
