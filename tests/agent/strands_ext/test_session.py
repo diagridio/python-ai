@@ -1,0 +1,217 @@
+# Copyright (c) 2026-Present Diagrid Inc.
+# SPDX-License-Identifier: BUSL-1.1
+
+"""Strands tool activities run as the workflow run's user."""
+
+import asyncio
+import logging
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+pytest.importorskip("strands")
+pytest.importorskip("httpx2")
+
+from dapr.ext.workflow import TaskFailedError  # noqa: E402
+from dapr.ext.workflow._durabletask.internal import helpers  # noqa: E402
+from mcp.types import Tool  # noqa: E402
+from strands.tools.mcp import MCPAgentTool  # noqa: E402
+
+from diagrid.agent.strands._session_auth import SessionAuth  # noqa: E402
+from diagrid.agent.strands.durable_agent import DurableAgent  # noqa: E402
+from diagrid.agent.strands.executor import DaprWorkflowToolExecutor  # noqa: E402
+from diagrid.agent.strands.runner import DaprWorkflowAgentRunner  # noqa: E402
+from diagrid.agent.strands.session import (  # noqa: E402
+    SESSION_PROPAGATION,
+    NonRetryableError,
+    session_error_result,
+)
+from diagrid.agent.strands.workflow import DaprAgentWorkflow  # noqa: E402
+from diagrid.identity.workflow import WorkflowSession  # noqa: E402
+
+from ._session_helpers import ActivityCtx, drive  # noqa: E402
+
+GRANT = "grant-secret-value"
+
+
+class FakeMCPClient:
+    """Stands in for ``MCPClient``: records start, stop and tool calls."""
+
+    def __init__(self, auth: Any = None, reject: int | None = None) -> None:
+        self.auth, self.reject, self.calls = auth, reject, []
+        self.started = self.stopped = False
+
+    def start(self) -> None:
+        if self.reject:
+            self.auth.rejected_status = self.reject
+            raise RuntimeError("the client initialization failed")
+        self.started = True
+
+    def stop(self, *exc_info: Any) -> None:
+        self.stopped = True
+
+    async def call_tool_async(self, tool_use_id: str, name: str, **kwargs: Any):
+        self.calls.append(name)
+        return {"toolUseId": tool_use_id, "content": [{"text": f"{name} ok"}]}
+
+
+class Factory(list):
+    def __init__(self, reject: int | None = None) -> None:
+        self.reject = reject
+
+    def __call__(self, auth: Any) -> FakeMCPClient:
+        self.append(FakeMCPClient(auth, self.reject))
+        return self[-1]
+
+
+class ToolThenText:
+    """Asks for *n* ``whoami`` calls, then answers with the last tool result."""
+
+    def __init__(self, n: int = 1) -> None:
+        self.n = n
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kw):
+        last = messages[-1]["content"][-1]
+        if "toolResult" in last:
+            text = last["toolResult"]["content"][0]["text"]
+            yield {"contentBlockStart": {"start": {}}}
+            yield {"contentBlockDelta": {"delta": {"text": text}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            return
+        for i in range(self.n):
+            start = {"toolUse": {"toolUseId": f"t{i}", "name": "whoami"}}
+            yield {"contentBlockStart": {"start": start}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}}
+            yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "tool_use"}}
+
+
+def _mcp_tool(client: Any = None) -> MCPAgentTool:
+    spec = Tool(name="whoami", inputSchema={"type": "object", "properties": {}})
+    return MCPAgentTool(spec, client or FakeMCPClient())
+
+
+def _agent(tool: Any, n: int = 1) -> Any:
+    registry = SimpleNamespace(registry={"whoami": tool})
+    return SimpleNamespace(
+        model=ToolThenText(n), system_prompt="", tool_registry=registry, messages=[]
+    )
+
+
+def _durable_workflow(agent: Any, factory: Any) -> Any:
+    runtime = MagicMock()
+    durable = DurableAgent(agent, name="who", mcp_client_factory=factory)
+    with (
+        patch("dapr.ext.workflow.WorkflowRuntime", return_value=runtime),
+        patch("dapr.ext.workflow.DaprWorkflowClient"),
+        patch("time.sleep"),
+    ):
+        durable._initialize_dapr()
+    return runtime.register_workflow.call_args.args[0]
+
+
+def _runner_workflow(agent: Any, factory: Any) -> Any:
+    runner = object.__new__(DaprWorkflowAgentRunner)
+    runner._agent, runner._mcp_client_factory = agent, factory
+    runner._history = MagicMock(load=MagicMock(return_value=[]))
+    runner._max_iterations = 5
+    runner._workflow_runtime = MagicMock()
+    with patch.object(DaprWorkflowAgentRunner, "workflow_name", "wf"):
+        runner._register_workflow_components()
+    return runner._workflow_func
+
+
+def _tool_calls(calls: list) -> list:
+    return [c for c in calls if c["fn"].__name__ == "execute_tool_activity"]
+
+
+@pytest.mark.parametrize("build", [_durable_workflow, _runner_workflow])
+def test_each_tool_activity_builds_and_closes_its_own_bound_client(build, caplog):
+    shared = FakeMCPClient()
+    factory = Factory()
+    workflow = build(_agent(_mcp_tool(shared), n=2), factory)
+
+    output, calls = drive(workflow, {"task": "who am i?"}, ActivityCtx(GRANT))
+
+    assert "whoami ok" in output["result"]
+    tool_calls = _tool_calls(calls)
+    assert len(tool_calls) == 2
+    assert all(c["propagation"] == SESSION_PROPAGATION for c in tool_calls)
+    assert all("propagation" not in c for c in calls if c not in tool_calls)
+    assert len(factory) == 2 and factory[0] is not factory[1]
+    for client in factory:
+        assert isinstance(client.auth, SessionAuth)
+        assert client.auth._session == WorkflowSession(GRANT, "exec-run-1")
+        assert client.started and client.stopped and client.calls == ["whoami"]
+    assert shared.calls == []
+    assert "shared MCPClient" not in caplog.text
+
+
+@pytest.mark.parametrize("grant", [GRANT, None])
+def test_a_shared_client_warns_only_in_a_run_with_a_session(grant, caplog):
+    shared = FakeMCPClient()
+    workflow = _durable_workflow(_agent(_mcp_tool(shared)), None)
+
+    with caplog.at_level(logging.WARNING):
+        output, _ = drive(workflow, {"task": "who am i?"}, ActivityCtx(grant))
+
+    assert "whoami ok" in output["result"] and shared.calls == ["whoami"]
+    warned = "shared MCPClient, so its calls cannot act as the run's user"
+    assert (warned in caplog.text) == bool(grant)
+    assert GRANT not in caplog.text
+
+
+@pytest.mark.parametrize("build", [_durable_workflow, _runner_workflow])
+def test_a_refused_session_is_non_retryable_and_shown_to_the_model(build, caplog):
+    factory = Factory(reject=403)
+    workflow = build(_agent(_mcp_tool()), factory)
+
+    output, calls = drive(workflow, {"task": "who am i?"}, ActivityCtx(GRANT))
+
+    # The model saw the refusal as the tool's result.
+    assert "refused its workflow session (HTTP 403)" in output["result"]
+    assert GRANT not in output["result"] and GRANT not in caplog.text
+    # The activity itself fails with Dapr's non-retryable error type.
+    call = _tool_calls(calls)[0]
+    with pytest.raises(NonRetryableError, match="HTTP 403"):
+        call["fn"](ActivityCtx(GRANT), call["input"])
+
+
+def test_other_activity_failures_still_fail_the_workflow():
+    other = TaskFailedError("boom", helpers.new_failure_details(ValueError("boom")))
+    with pytest.raises(TaskFailedError):
+        session_error_result(other, "t1")
+
+
+def test_executor_schedules_tool_activities_with_session_propagation():
+    executor = DaprWorkflowToolExecutor()
+    ctx = MagicMock(call_activity=AsyncMock(return_value={"content": []}))
+    executor.set_workflow_context(ctx)
+    tool_use = {"toolUseId": "t1", "name": "whoami", "input": {}}
+
+    async def run() -> None:
+        async for _ in executor._execute_tool_as_activity(
+            MagicMock(), tool_use, [], MagicMock(), None, {}
+        ):
+            pass
+
+    asyncio.run(run())
+    assert ctx.call_activity.call_args.kwargs["propagation"] == SESSION_PROPAGATION
+
+
+def test_agent_workflow_runs_the_agent_with_session_propagation(caplog):
+    agent = _agent(_mcp_tool())
+    agent.invoke_async = AsyncMock(return_value="done")
+    runtime = MagicMock()
+    DaprAgentWorkflow(agent, name="who").register(runtime)  # type: ignore[arg-type]
+    workflow = runtime.register_workflow.call_args.args[0]
+
+    with caplog.at_level(logging.WARNING):
+        output, calls = drive(workflow, {"task": "hi"}, ActivityCtx(GRANT))
+
+    assert output["result"] == "done"
+    assert calls[0]["propagation"] == SESSION_PROPAGATION
+    assert "tool=whoami | runs on a shared MCPClient" in caplog.text
