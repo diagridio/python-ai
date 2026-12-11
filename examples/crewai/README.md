@@ -50,6 +50,24 @@ dapr run --app-id crewai-crash-test --resources-path ./resources -- python3 test
 
 On the second run you should see `TEST PASSED: Crash recovery worked!` confirming that the workflow resumed from where it left off.
 
+### MCP Tool as the User
+
+`mcp_user_agent.py` serves an agent whose `mcps` list holds an `MCPServerHTTP` for another app, `$MCP_APP_ID` (default `user-mcp`), reached through this app's sidecar with service invocation. It needs the `identity` extra (`uv sync --all-packages --extra crewai --extra identity`).
+
+```bash
+cd examples/crewai
+dapr run --app-id crewai-mcp-agent --app-port 5001 --resources-path ./resources -- python3 mcp_user_agent.py
+```
+
+Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, so an MCP server that requires a user sees who the run acts for. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client.
+
+- A run with no user sends neither header.
+- When the sidecar refuses the run's session, the activity fails without a retry and the model sees why as the tool's error. Any other 401 or 403 is an ordinary tool failure.
+- Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none, and neither does a redirect off the sidecar.
+- Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, so the model sees the tools the server shows that user. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
+- A run lists once per replica, on its first LLM call, and reuses that listing for later turns; a tool call is listed again only when it names a tool the stored listing lacks. `cache_tools_list` is ignored, because CrewAI's cache is keyed by URL alone and would show one user's tools to another.
+- A run can call only tools its own listing showed, never one another run's listing registered on the same replica. The listing is not an access check, though: the MCP server must still authorize every tool call itself.
+
 ## What It Does
 
 The examples demonstrate how CrewAI tool executions are run as durable Dapr Workflow activities:
