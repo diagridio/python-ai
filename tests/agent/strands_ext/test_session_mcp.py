@@ -20,6 +20,7 @@ uvicorn = pytest.importorskip("uvicorn")
 from mcp.client.streamable_http import streamable_http_client  # noqa: E402
 from mcp.server.fastmcp import Context, FastMCP  # noqa: E402
 from strands.tools.mcp import MCPClient  # noqa: E402
+from strands.types.exceptions import MCPClientInitializationError  # noqa: E402
 
 from diagrid.agent.strands.activities import create_tool_activity  # noqa: E402
 from diagrid.agent.strands.session import NonRetryableError  # noqa: E402
@@ -184,7 +185,7 @@ def test_a_refused_session_fails_the_activity_as_non_retryable(setup, prefix):
 def test_a_plain_403_is_not_a_refused_session(setup):
     """A 403 without a ``workflow.*`` code stays an ordinary, retryable failure."""
     activity, _, _ = setup
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(MCPClientInitializationError) as raised:
         _call(activity, f"{FORBIDDEN_PREFIX}-secret")
     assert not isinstance(raised.value, NonRetryableError)
 
