@@ -4,19 +4,39 @@
 """Dapr Workflow definitions for durable LangGraph execution."""
 
 import contextlib
+import functools
 import logging
 from datetime import timedelta
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Generator,
+    List,
+    Optional,
+    Set,
+    TypeVar,
+    cast,
+)
 
 from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     RetryPolicy,
+    TaskFailedError,
     when_all,
 )
 
 from langgraph.runtime import Runtime
 from langgraph.types import Command
+
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    map_session_error,
+    with_workflow_session,
+)
 
 try:
     from langgraph.runtime import ExecutionInfo
@@ -342,11 +362,37 @@ def agent_workflow(
                 activity,
                 input=node_input.to_dict(),
                 retry_policy=retry_policy,
+                propagation=SESSION_PROPAGATION,
             )
             node_tasks.append(task)
 
         # Wait for all node executions to complete
-        task_results = yield when_all(node_tasks)
+        try:
+            task_results = yield when_all(node_tasks)
+        except TaskFailedError as exc:
+            tool_error = _session_tool_error(exc)
+            if tool_error is None:
+                raise
+            # when_all fails with the first failed task's own exception, so
+            # the task that raised it names the refused node.
+            failed_node = next(
+                (
+                    name
+                    for name, node_task in zip(nodes_to_execute, node_tasks)
+                    if node_task.is_failed and node_task.get_exception() is exc
+                ),
+                None,
+            )
+            prefix = f"Node '{failed_node}' failed" if failed_node else "Node failed"
+            if not ctx.is_replaying:
+                _close_langsmith_parent_trace_async(config)
+            return GraphWorkflowOutput(
+                output=_extract_output(channel_state, graph_config.output_channels),
+                channel_state=channel_state,
+                steps=step,
+                status="error",
+                error=f"{prefix}: {tool_error}",
+            ).to_dict()
 
         # Collect outputs and check for errors
         node_outputs: List[ExecuteNodeOutput] = []
@@ -389,11 +435,20 @@ def agent_workflow(
                             thread_id=thread_id,
                             path_map=edge.path_map,
                         )
-                        cond_result = yield ctx.call_activity(
-                            evaluate_condition_activity,
-                            input=cond_input.to_dict(),
-                            retry_policy=retry_policy,
-                        )
+                        try:
+                            cond_result = yield ctx.call_activity(
+                                evaluate_condition_activity,
+                                input=cond_input.to_dict(),
+                                retry_policy=retry_policy,
+                                propagation=SESSION_PROPAGATION,
+                            )
+                        except TaskFailedError as exc:
+                            tool_error = _session_tool_error(exc)
+                            if tool_error is None:
+                                raise
+                            cond_result = EvaluateConditionOutput(
+                                error=tool_error
+                            ).to_dict()
                         cond_output = EvaluateConditionOutput.from_dict(cond_result)
                         if cond_output.error:
                             if not ctx.is_replaying:
@@ -429,6 +484,99 @@ def agent_workflow(
         status="max_steps_reached",
         error=f"Max steps ({max_steps}) reached",
     ).to_dict()
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
+    """The :class:`WorkflowSessionError` behind *error*, if there is one.
+
+    A tool's HTTP client may raise it from deep inside an MCP session, where
+    it ends up as the cause or context of another exception, or inside an
+    exception group (anyio task groups wrap errors that way).
+    """
+    pending: List[BaseException] = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, WorkflowSessionError):
+            return current
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return None
+
+
+def _fail_fast_on_session_error(fn: _F) -> _F:
+    """Turn a refused workflow session into a non-retryable activity failure.
+
+    Retrying cannot fix a refused session, so the activity fails without
+    retries, with the model-visible tool error from
+    :func:`diagrid.identity.workflow.map_session_error` as its message.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(ctx, *args, **kwargs)
+        except Exception as exc:
+            session_error = _find_session_error(exc)
+            if session_error is None:
+                raise
+            mapped = map_session_error(session_error)
+            logger.warning("Activity failed without retry: %s", mapped.tool_error)
+            raise mapped.activity_failure from None
+
+    return cast(_F, wrapper)
+
+
+# dapr's error type for a failure that skips the retry policy.
+_NON_RETRYABLE_ERROR_TYPE = "NonRetryableError"
+
+
+def _session_error_types() -> Set[type]:
+    """:class:`WorkflowSessionError` and every subclass of it, at any depth."""
+    found: Set[type] = set()
+    pending: List[type] = [WorkflowSessionError]
+    while pending:
+        error_type = pending.pop()
+        found.add(error_type)
+        pending.extend(error_type.__subclasses__())
+    return found
+
+
+def _session_tool_errors() -> FrozenSet[str]:
+    """The tool errors map_session_error can produce.
+
+    They are fixed text, so a non-retryable activity failure carrying one of
+    them was refused its session.  Built on each call, so a subclass defined
+    after this module loads is recognised too.
+    """
+    return frozenset(
+        map_session_error(error_type()).tool_error
+        for error_type in _session_error_types()
+    )
+
+
+def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
+    """The model-visible tool error a refused session failed the activity with.
+
+    ``None`` when *failure* is anything else, so the workflow fails as before.
+    """
+    details = failure.details
+    if details.error_type != _NON_RETRYABLE_ERROR_TYPE:
+        return None
+    message = details.message
+    if message in _session_tool_errors():
+        return message
+    return None
 
 
 def _build_node_runtime(
@@ -479,10 +627,18 @@ def _is_async_only(runnable: Any) -> bool:
     )
 
 
+@with_workflow_session
+@_fail_fast_on_session_error
 def execute_node_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Activity that executes a single LangGraph node.
+
+    Runs under the run's workflow session, so a tool call made through
+    :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
+    started the run, and as nobody when no user did.  A refused session
+    (:class:`diagrid.identity.errors.WorkflowSessionError`) fails the activity
+    without retries.
 
     This activity:
     1. Gets the node function from the registry
@@ -645,10 +801,15 @@ def execute_node_activity(
     ).to_dict()
 
 
+@with_workflow_session
+@_fail_fast_on_session_error
 def evaluate_condition_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Activity that evaluates a conditional edge.
+
+    Runs under the run's workflow session like :func:`execute_node_activity`,
+    and a refused session likewise fails it without retries.
 
     Args:
         ctx: The workflow activity context
