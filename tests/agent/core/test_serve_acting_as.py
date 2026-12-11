@@ -221,6 +221,22 @@ class TestServe:
         with TestClient(app) as client:
             assert client.get("/dapr/subscribe").status_code == 200
 
+    def test_pubsub_event_without_a_user_is_dropped_when_required(
+        self, fake_sidecar: Sidecar, verifier: None
+    ) -> None:
+        sidecar, port = fake_sidecar
+        runner = StartingRunner(port, require_user=True)
+        app = runner._build_serve_app(
+            pubsub_name="pubsub",
+            subscribe_topic="tasks",
+            oauth=OAuthConfig(issuer=IDP_ISSUER),
+        )
+        with TestClient(app) as client:
+            response = client.post("/events/tasks", json={"data": {"task": "hi"}})
+        assert response.status_code == 200
+        assert response.json() == {"status": "DROP"}
+        assert sidecar.metadata_of(START) == []
+
     def test_dp_sentry_caller_starts_with_no_user(
         self, fake_sidecar: Sidecar, verifier: None
     ) -> None:

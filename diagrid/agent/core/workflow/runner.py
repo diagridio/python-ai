@@ -61,11 +61,13 @@ _REAUTHENTICATE_CODES = frozenset(
     }
 )
 _HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+# The pub/sub response status that tells the sidecar not to redeliver.
+_PUBSUB_DROP = "DROP"
 _SERVE_DEPENDENCIES_MESSAGE = (
     "fastapi and uvicorn are required for serve(). "
     "Install them with: pip install fastapi uvicorn[standard]"
 )
-_HTTP_FORBIDDEN = 403
 
 
 def _is_worker_from_env() -> bool:
@@ -498,7 +500,9 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 :class:`diagrid.identity.asgi.OAuthMiddleware`, and start
                 each run as that caller. Needs ``diagrid[identity]``. See
                 :func:`diagrid.identity.asgi.acting_as_verified_caller` for
-                which callers a run can start as.
+                which callers a run can start as. Runs started from pub/sub
+                events carry no caller, so they start with no user; with
+                ``require_user`` such an event is dropped.
         """
         try:
             import uvicorn
@@ -644,8 +648,15 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                     data = {"task": json.dumps(data) if data else ""}
 
                 logger.info("Received event on topic=%s", subscribe_topic)
-                result = await _run_and_collect(data)
-                return result
+                try:
+                    return await _run_and_collect(data)
+                except UserTokenRejectedError as err:
+                    # Redelivery cannot add a user to the event, so drop it
+                    # rather than have the sidecar retry it forever.
+                    logger.warning(
+                        "Dropped event on topic=%s: %s", subscribe_topic, err.code
+                    )
+                    return {"status": _PUBSUB_DROP}
 
         return app
 
