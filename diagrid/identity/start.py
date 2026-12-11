@@ -104,7 +104,8 @@ class UserTokenStartInterceptor(grpc.UnaryUnaryClientInterceptor):
         outcome = continuation(_with_metadata(client_call_details, extra), request)
         refusal_codes = _REQUIRED_REFUSAL_CODES if required else _REFUSAL_CODES
         if isinstance(outcome, grpc.RpcError) and outcome.code() in refusal_codes:
-            raise _rejected(outcome, token) from outcome
+            # Not chained: the RpcError's own details are unredacted.
+            raise _rejected(outcome, token) from None
         return outcome
 
 

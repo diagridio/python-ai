@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
+import traceback
 from typing import Any, List, Tuple
 
 import grpc
@@ -148,7 +149,8 @@ def test_sidecar_refusal_is_user_token_rejected(fake_sidecar: Sidecar) -> None:
     assert error.code == "UNAUTHENTICATED"
     assert "user token rejected" in str(error)
     assert "refreshed" in str(error)
-    assert isinstance(error.__cause__, grpc.RpcError)
+    assert error.__cause__ is None
+    assert error.__suppress_context__
 
 
 def test_sidecar_refusal_never_echoes_the_token(fake_sidecar: Sidecar) -> None:
@@ -158,6 +160,7 @@ def test_sidecar_refusal_never_echoes_the_token(fake_sidecar: Sidecar) -> None:
         with pytest.raises(UserTokenRejectedError) as excinfo:
             start(client_for(port))
     assert FRESH not in str(excinfo.value)
+    assert FRESH not in "".join(traceback.format_exception(excinfo.value))
 
 
 def test_failed_precondition_maps_only_when_required(fake_sidecar: Sidecar) -> None:
