@@ -45,6 +45,11 @@ classifiers = [
 dependencies = [
     "dapr[workflow]>=1.19.0",
     "diagrid-cli>=0.1.0",
+    # dapr only asks for grpcio>=1.81.1. 1.83.0 is the first release whose TLS
+    # offers the post-quantum hybrid key exchange (X25519MLKEM768); earlier
+    # releases offer classical key exchange only, so Dapr gRPC traffic over
+    # TLS (to Catalyst, for example) could be recorded now and decrypted later.
+    "grpcio>=1.83.0",
 ]
 
 [project.urls]
