@@ -44,6 +44,10 @@ McpClientFactory = Callable[["DiagridIdentityAuth"], "MCPClient"]
 
 IDENTITY_EXTRA_MODULE = "httpx2"
 
+# Every tool_error from map_session_error starts with this, so a tool's own
+# NonRetryableError is not mistaken for a session refusal.
+SESSION_REFUSAL_PREFIX = "Tool call refused ("
+
 __all__ = [
     "SESSION_PROPAGATION",
     "McpClientFactory",
@@ -186,12 +190,16 @@ async def run_tool(
 
 
 def session_error_result(error: TaskFailedError, tool_use_id: Any) -> dict[str, Any]:
-    """The model-visible tool error for a session failure; re-raise any other.
+    """The model-visible tool error for a session refusal; re-raise any other.
 
-    The failure's message is the ``tool_error`` text of
-    :func:`map_session_error`, so it never holds the grant.
+    Only a ``NonRetryableError`` whose message is the ``tool_error`` text of
+    :func:`map_session_error` counts, so the text shown never holds the grant.
+    A tool's own ``NonRetryableError`` is re-raised.
     """
-    if error.details.error_type != NonRetryableError.__name__:
+    details = error.details
+    if details.error_type != NonRetryableError.__name__ or not (
+        details.message or ""
+    ).startswith(SESSION_REFUSAL_PREFIX):
         raise error
     return {
         "toolUseId": tool_use_id,

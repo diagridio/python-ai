@@ -283,6 +283,13 @@ def test_other_activity_failures_still_fail_the_workflow():
         session_error_result(other, "t1")
 
 
+def test_a_tools_own_non_retryable_error_still_fails_the_workflow():
+    own = NonRetryableError("token=secret")
+    other = TaskFailedError("boom", helpers.new_failure_details(own))
+    with pytest.raises(TaskFailedError):
+        session_error_result(other, "t1")
+
+
 def test_executor_schedules_tool_activities_with_session_propagation():
     executor = DaprWorkflowToolExecutor()
     ctx = MagicMock(call_activity=AsyncMock(return_value={"content": []}))
