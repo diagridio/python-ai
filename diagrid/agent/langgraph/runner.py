@@ -41,6 +41,8 @@ from .workflow import (
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
 
+    from diagrid.identity import OAuthConfig
+
 logger = logging.getLogger(__name__)
 
 
@@ -657,6 +659,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         pubsub_name: Optional[str] = None,
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
+        oauth: Optional["OAuthConfig"] = None,
     ) -> None:
         """Start an HTTP server exposing /agent/run endpoints.
 
@@ -667,6 +670,8 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             pubsub_name: Dapr pub/sub component name.
             subscribe_topic: Topic to subscribe to for incoming tasks.
             publish_topic: Topic to publish results to.
+            oauth: Verify the caller and start each run as them; see
+                ``BaseWorkflowRunner.serve``.
         """
         self._input_mapper = input_mapper
         super().serve(
@@ -675,6 +680,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             pubsub_name=pubsub_name,
             subscribe_topic=subscribe_topic,
             publish_topic=publish_topic,
+            oauth=oauth,
         )
 
     def _setup_telemetry(self) -> None:
