@@ -24,6 +24,10 @@ are read at *send* time rather than baked in at construction, which is what
 makes one long-lived client safe to share: concurrent requests each carry
 their own caller's credential.
 
+A 401 or 403 answering a request that carried the workflow session raises the
+matching :class:`diagrid.identity.errors.WorkflowSessionError`; every other
+response, including any answer to a user-token request, comes back as before.
+
 Credentials go only to the sidecar's origin (``sidecar_url``, else the one
 :mod:`diagrid.identity.auth` reads from the Dapr environment), and only
 while a request stays on the origin first called: the client's transport
@@ -44,11 +48,17 @@ On mcp 1.x a type checker rejects ``http_client=``: it is annotated
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Union, cast
 
 import httpx2
 
-from diagrid.identity.auth import _AUTH_EXTENSION, DiagridIdentityAuth
+from diagrid.identity.auth import (
+    _AUTH_EXTENSION,
+    DiagridIdentityAuth,
+    _may_be_session_error,
+    _raw_body_code,
+)
+from diagrid.identity.errors import _session_error_for
 
 _EventHook = Callable[..., Any]
 _AnyClient = Union[httpx2.Client, httpx2.AsyncClient]
@@ -122,6 +132,30 @@ def _auth_for(
     return ran if isinstance(ran, DiagridIdentityAuth) else default
 
 
+def _checked(
+    request: httpx2.Request, response: httpx2.Response, raw: bytes
+) -> httpx2.Response:
+    """Raise the session error *response* maps to, else rebuild it from *raw*.
+
+    *response* has been read and closed; the rebuilt one streams the same
+    still-encoded bytes, so a 401 or 403 that does not map passes through.
+    """
+    status = response.status_code
+    code = _raw_body_code(response.headers, raw) if status == 403 else None
+    error = _session_error_for(
+        status, response.headers.get("www-authenticate", ""), code
+    )
+    if error is not None:
+        raise error
+    return httpx2.Response(
+        status,
+        headers=response.headers,
+        stream=httpx2.ByteStream(raw),
+        request=request,
+        extensions=response.extensions,
+    )
+
+
 class _IdentityTransport(httpx2.BaseTransport):
     """Chooses the credentials as each request leaves, after every hook."""
 
@@ -131,7 +165,14 @@ class _IdentityTransport(httpx2.BaseTransport):
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         _auth_for(request, self._auth)._apply(request)
-        return self._inner.handle_request(request)
+        response = self._inner.handle_request(request)
+        if not _may_be_session_error(request, response.status_code):
+            return response
+        try:
+            raw = b"".join(cast(httpx2.SyncByteStream, response.stream))
+        finally:
+            response.close()
+        return _checked(request, response, raw)
 
     def __enter__(self) -> _IdentityTransport:
         self._inner.__enter__()
@@ -155,7 +196,15 @@ class _AsyncIdentityTransport(httpx2.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         _auth_for(request, self._auth)._apply(request)
-        return await self._inner.handle_async_request(request)
+        response = await self._inner.handle_async_request(request)
+        if not _may_be_session_error(request, response.status_code):
+            return response
+        try:
+            stream = cast(httpx2.AsyncByteStream, response.stream)
+            raw = b"".join([chunk async for chunk in stream])
+        finally:
+            await response.aclose()
+        return _checked(request, response, raw)
 
     async def __aenter__(self) -> _AsyncIdentityTransport:
         await self._inner.__aenter__()
