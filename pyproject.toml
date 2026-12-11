@@ -144,6 +144,9 @@ identity = [
     "pyjwt[crypto]>=2.13",
     "httpx2>=2.12",
     "starlette>=1.3",
+    # ``start.py``'s workflow client interceptor.  dapr already requires it;
+    # declared because the identity package imports it directly.
+    "grpcio>=1.81.1",
 ]
 # NOTE: holmesgpt is intentionally NOT in the ``all`` meta-extra below.
 # HolmesGPT pins many of its transitive deps tightly (fastapi <0.122,

@@ -20,7 +20,7 @@ IDENTITY_EXTRA = "identity"
 FIRST_PARTY_ROOT = "diagrid"
 
 # PyPI distribution name -> the name ``import`` sees, where they differ.
-_DISTRIBUTION_TO_IMPORT: Dict[str, str] = {"pyjwt": "jwt"}
+_DISTRIBUTION_TO_IMPORT: Dict[str, str] = {"pyjwt": "jwt", "grpcio": "grpc"}
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _IDENTITY_PACKAGE = _REPO_ROOT / FIRST_PARTY_ROOT / "identity"
