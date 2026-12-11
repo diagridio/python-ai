@@ -182,6 +182,38 @@ def test_runner_lists_mcp_tools_per_run(monkeypatch, runner_cls):
     assert get_registered_tool("mcp_lookup") is wrapped
 
 
+def _named(name, url=MCP_URL):
+    native = _native(name)
+    return SessionMCPTool(native, _server(url=url))
+
+
+def test_runner_skips_mcp_tools_whose_name_is_taken(monkeypatch, runner_cls, caplog):
+    def mcp_lookup():
+        """A static tool named like an MCP one."""
+
+    static = mock.Mock(func=mcp_lookup, spec=["func", "description"])
+    static.description = "static"
+    listings = [
+        # Clashes with a static tool, and twice within one listing.
+        [_named("lookup"), _named("dup"), _named("dup"), _named("ok")],
+        # Another server whose tool sanitizes to a name already registered.
+        [_named("ok", url=f"{SIDECAR}/v1.0/invoke/other/method/mcp")],
+    ]
+    resolve = mock.Mock(side_effect=listings)
+    monkeypatch.setattr(mcp_session, "resolve_session_mcp_tools", resolve)
+    agent = mock.Mock(tools=[static], mcps=[_server()], max_iter=5)
+    runner_cls(agent, name="agent")
+
+    (source,) = workflow_mod._tool_sources
+    assert [d.name for d in source()] == ["mcp_ok"]
+    first = get_registered_tool("mcp_ok")
+    assert source() == []
+    assert get_registered_tool("mcp_ok") is first
+    assert get_registered_tool("mcp_lookup") is static
+    assert "skipping MCP tool mcp_dup" in caplog.text
+    assert "skipping MCP tool mcp_lookup" in caplog.text
+
+
 def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
     monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)

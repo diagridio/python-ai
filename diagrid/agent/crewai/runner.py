@@ -6,6 +6,7 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from typing import Any, AsyncIterator, Callable, Optional, TYPE_CHECKING
 
 from diagrid.agent.core.types.type import SupportedFrameworks
@@ -26,6 +27,7 @@ from .workflow import (
     execute_tool_activity,
     register_tool,
     register_tool_source,
+    get_registered_tool,
     clear_tool_registry,
     set_default_workflow_input_factory,
 )
@@ -34,6 +36,20 @@ if TYPE_CHECKING:
     from crewai import Agent, Task
 
 logger = logging.getLogger(__name__)
+
+
+def _mcp_identity(tool: Any) -> Optional[tuple[str, str]]:
+    """The server URL and server-side name of an MCP tool, else ``None``."""
+    server = getattr(tool, "server", None)
+    name = getattr(tool, "original_tool_name", None)
+    if server is None or name is None:
+        return None
+    return (str(server.url), str(name))
+
+
+def _same_mcp_tool(registered: Any, tool: Any) -> bool:
+    """Whether the name is free, or already holds the same server tool."""
+    return registered is None or _mcp_identity(registered) == _mcp_identity(tool)
 
 
 class DaprWorkflowAgentRunner(BaseWorkflowRunner):
@@ -166,22 +182,42 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         # Get tools from agent
         tools = getattr(self._agent, "tools", []) or []
 
+        self._static_tool_names: set[str] = set()
         for tool in tools:
             tool_name = self._get_tool_name(tool)
             tool_def = self._create_tool_definition(tool)
             register_tool(tool_name, tool, tool_def)
+            self._static_tool_names.add(tool_name)
             logger.info(f"Registered tool: {tool_name}")
 
         if self._resolve_mcp is not None:
             register_tool_source(self._register_mcp_tools)
 
     def _register_mcp_tools(self) -> list[ToolDefinition]:
-        """Register the agent's MCP tools as listed for the current run."""
+        """Register the agent's MCP tools as listed for the current run.
+
+        The registry is shared by every run on this replica, so a name keeps
+        the server and tool it was first registered for.  An MCP tool whose
+        name is taken by a static tool, by a different MCP tool, or twice in
+        this listing is skipped with a warning, and the model never sees it.
+        """
         assert self._resolve_mcp is not None
+        listed = [
+            (self._create_tool_definition(tool), tool)
+            for tool in self._resolve_mcp(self._agent)
+        ]
+        counts = Counter(definition.name for definition, _ in listed)
         definitions = []
-        for tool in self._resolve_mcp(self._agent):
-            definition = self._create_tool_definition(tool)
-            register_tool(definition.name, tool, definition)
+        for definition, tool in listed:
+            name = definition.name
+            if (
+                name in self._static_tool_names
+                or counts[name] > 1
+                or not _same_mcp_tool(get_registered_tool(name), tool)
+            ):
+                logger.warning("skipping MCP tool %s: the name is already taken", name)
+                continue
+            register_tool(name, tool, definition)
             definitions.append(definition)
         return definitions
 
