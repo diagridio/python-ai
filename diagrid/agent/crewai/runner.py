@@ -5,6 +5,7 @@
 
 import json
 import logging
+import threading
 import uuid
 from collections import Counter
 from typing import Any, AsyncIterator, Callable, Optional, TYPE_CHECKING
@@ -36,6 +37,10 @@ if TYPE_CHECKING:
     from crewai import Agent, Task
 
 logger = logging.getLogger(__name__)
+
+# Concurrent runs list MCP tools from activity threads, and the name check and
+# the registration must be one step, or two listings could both claim a name.
+_mcp_registration_lock = threading.Lock()
 
 
 def _mcp_identity(tool: Any) -> Optional[tuple[str, str]]:
@@ -208,17 +213,20 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         ]
         counts = Counter(definition.name for definition, _ in listed)
         definitions = []
-        for definition, tool in listed:
-            name = definition.name
-            if (
-                name in self._static_tool_names
-                or counts[name] > 1
-                or not _same_mcp_tool(get_registered_tool(name), tool)
-            ):
-                logger.warning("skipping MCP tool %s: the name is already taken", name)
-                continue
-            register_tool(name, tool, definition)
-            definitions.append(definition)
+        with _mcp_registration_lock:
+            for definition, tool in listed:
+                name = definition.name
+                if (
+                    name in self._static_tool_names
+                    or counts[name] > 1
+                    or not _same_mcp_tool(get_registered_tool(name), tool)
+                ):
+                    logger.warning(
+                        "skipping MCP tool %s: the name is already taken", name
+                    )
+                    continue
+                register_tool(name, tool, definition)
+                definitions.append(definition)
         return definitions
 
     def _get_tool_name(self, tool: Any) -> str:
