@@ -166,21 +166,39 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         # Get tools from agent
         tools = getattr(self._agent, "tools", []) or []
 
+        self._static_tool_names: set[str] = set()
         for tool in tools:
             tool_name = self._get_tool_name(tool)
             tool_def = self._create_tool_definition(tool)
             register_tool(tool_name, tool, tool_def)
+            self._static_tool_names.add(tool_name)
             logger.info(f"Registered tool: {tool_name}")
 
         if self._resolve_mcp is not None:
             register_tool_source(self._register_mcp_tools)
 
     def _register_mcp_tools(self) -> list[ToolDefinition]:
-        """Register the agent's MCP tools as listed for the current run."""
+        """Register the agent's MCP tools as listed for the current run.
+
+        An MCP tool whose name is already taken, by a static tool or by an
+        earlier tool in this listing, is skipped with a warning: it would
+        replace that tool in the registry and send the model two functions
+        with one name.
+        """
         assert self._resolve_mcp is not None
-        definitions = []
+        definitions: list[ToolDefinition] = []
+        taken = set(self._static_tool_names)
         for tool in self._resolve_mcp(self._agent):
             definition = self._create_tool_definition(tool)
+            if definition.name in taken:
+                server = getattr(getattr(tool, "server", None), "url", "?")
+                logger.warning(
+                    "skipping MCP tool %s from %s: the name is already taken",
+                    definition.name,
+                    server,
+                )
+                continue
+            taken.add(definition.name)
             register_tool(definition.name, tool, definition)
             definitions.append(definition)
         return definitions

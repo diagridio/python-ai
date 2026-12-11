@@ -162,6 +162,30 @@ def test_runner_lists_mcp_tools_per_run(monkeypatch, runner_cls):
     assert get_registered_tool("mcp_lookup") is wrapped
 
 
+def test_runner_skips_mcp_tools_whose_name_is_taken(monkeypatch, runner_cls, caplog):
+    def search():
+        """A static tool."""
+
+    static = mock.Mock(spec=["func", "name", "description"], func=search)
+    static.name, static.description = "search", "static search"
+    first = SessionMCPTool(_native("lookup"), _server())
+    duplicate = SessionMCPTool(_native("lookup"), _server(url="http://other/mcp"))
+    clash = SessionMCPTool(_native("search"), _server())
+    clash.name = "search"
+    resolve = mock.Mock(return_value=[clash, first, duplicate])
+    monkeypatch.setattr(mcp_session, "resolve_session_mcp_tools", resolve)
+
+    agent = mock.Mock(tools=[static], mcps=[_server()], max_iter=5)
+    runner_cls(agent, name="agent")
+
+    (source,) = workflow_mod._tool_sources
+    assert [d.name for d in source()] == ["mcp_lookup"]
+    assert get_registered_tool("search") is static
+    assert get_registered_tool("mcp_lookup") is first
+    assert "skipping MCP tool search" in caplog.text
+    assert "skipping MCP tool mcp_lookup from http://other/mcp" in caplog.text
+
+
 def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
     monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
