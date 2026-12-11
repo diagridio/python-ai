@@ -61,7 +61,7 @@ class _ClientCallDetails(grpc.ClientCallDetails):
         self.compression = getattr(details, "compression", None)
 
 
-class UserTokenStartInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignore[misc]
+class UserTokenStartInterceptor(grpc.UnaryUnaryClientInterceptor):
     """Adds the open :func:`~diagrid.identity.acting_as` user to ``StartInstance``.
 
     Args:
