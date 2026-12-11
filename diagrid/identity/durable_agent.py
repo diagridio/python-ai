@@ -25,7 +25,7 @@ Needs dapr-agents 1.2.0 or later, the first release with ``tool_call_headers``.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Dict
+from typing import Any, Callable, Dict, Mapping, Protocol
 
 from diagrid.identity.errors import SessionConfigurationError
 from diagrid.identity.workflow import (
@@ -34,16 +34,27 @@ from diagrid.identity.workflow import (
     _session_headers,
 )
 
-if TYPE_CHECKING:
-    from dapr_agents.types import WorkflowRunStart
-
 __all__ = [
+    "RunStart",
     "session_headers_from_start",
     "session_tool_call_headers",
 ]
 
 
-def session_headers_from_start(start: WorkflowRunStart) -> Dict[str, str]:
+class RunStart(Protocol):
+    """What a run's start event records: dapr-agents' ``WorkflowRunStart``.
+
+    Matched by shape, so this module imports nothing from dapr-agents.
+    """
+
+    @property
+    def execution_id(self) -> str: ...
+
+    @property
+    def tags(self) -> Mapping[str, str]: ...
+
+
+def session_headers_from_start(start: RunStart) -> Dict[str, str]:
     """The session headers for a tool call of the run that *start* describes.
 
     Empty when the run has no session grant, and also, after a one-time
@@ -57,7 +68,7 @@ def session_headers_from_start(start: WorkflowRunStart) -> Dict[str, str]:
 
 def session_tool_call_headers(
     *mcp_clients: Any,
-) -> Callable[[WorkflowRunStart], Dict[str, str]]:
+) -> Callable[[RunStart], Dict[str, str]]:
     """Check the agent's MCP clients and return :func:`session_headers_from_start`.
 
     Pass every ``MCPClient`` whose tools the agent uses.  Each must keep
