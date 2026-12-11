@@ -37,13 +37,37 @@ HEADERS = (
     "x-diagrid-user-token",
 )
 USER_TOKEN = "user-token-must-not-leave"
-REFUSED_PREFIX = "refused"
+REFUSED_PREFIX = "refused"  # the sidecar refuses the session on every request
+CALL_REFUSED_PREFIX = "callrefused"  # ...only on the tool call
+FORBIDDEN_PREFIX = "forbidden"  # the server refuses with a plain 403
+NO_SESSION = (b"application/json", b'{"error": "workflow.no_session"}')
+PLAIN = (b"text/plain", b"")
 STARTUP_SECONDS = 10
+
+
+async def _read_body(receive: Any) -> tuple[bytes, Any]:
+    """The request body, and a ``receive`` that replays it."""
+    messages = [await receive()]
+    while messages[-1].get("more_body"):
+        messages.append(await receive())
+    replay = iter(messages)
+
+    async def replayed() -> Any:
+        return next(replay, None) or await receive()
+
+    return b"".join(m.get("body", b"") for m in messages), replayed
+
+
+async def _refuse(send: Any, answer: tuple[bytes, bytes]) -> None:
+    content_type, body = answer
+    headers = [(b"content-type", content_type)]
+    await send({"type": "http.response.start", "status": 403, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 @pytest.fixture(scope="module")
 def sidecar() -> Iterator[dict[str, Any]]:
-    """An MCP server that refuses a grant starting ``refused`` with 403."""
+    """An MCP server behind a fake sidecar that refuses grants by their prefix."""
     state: dict[str, Any] = {"seen": []}
     server = FastMCP("fake", stateless_http=True, json_response=True)
 
@@ -58,10 +82,15 @@ def sidecar() -> Iterator[dict[str, Any]]:
         if scope["type"] == "http":
             headers = {k.decode(): v.decode() for k, v in scope["headers"]}
             state["seen"].append(tuple(headers.get(h) for h in HEADERS))
-            if headers.get(HEADERS[0], "").startswith(REFUSED_PREFIX):
-                await send({"type": "http.response.start", "status": 403})
-                await send({"type": "http.response.body", "body": b""})
-                return
+            grant = headers.get(HEADERS[0], "")
+            if grant.startswith(CALL_REFUSED_PREFIX):
+                body, receive = await _read_body(receive)
+                if b"tools/call" in body:
+                    return await _refuse(send, NO_SESSION)
+            elif grant.startswith(REFUSED_PREFIX):
+                return await _refuse(send, NO_SESSION)
+            elif grant.startswith(FORBIDDEN_PREFIX):
+                return await _refuse(send, PLAIN)
         await inner(scope, receive, send)
 
     with socket.socket() as sock:
@@ -142,11 +171,22 @@ def test_two_concurrent_runs_never_share_a_client(setup):
     assert set(seen) == {("grant-a", "exec-a", None), ("grant-b", "exec-b", None)}
 
 
-def test_a_refused_session_fails_the_activity_as_non_retryable(setup):
+@pytest.mark.parametrize("prefix", [REFUSED_PREFIX, CALL_REFUSED_PREFIX])
+def test_a_refused_session_fails_the_activity_as_non_retryable(setup, prefix):
+    activity, clients, _ = setup
+    grant = f"{prefix}-secret"
+    with pytest.raises(NonRetryableError, match=r"workflow\.no_session") as raised:
+        _call(activity, grant)
+    assert grant not in str(raised.value)
+    assert len(clients) == 1
+
+
+def test_a_plain_403_is_not_a_refused_session(setup):
+    """A 403 without a ``workflow.*`` code stays an ordinary, retryable failure."""
     activity, _, _ = setup
-    with pytest.raises(NonRetryableError, match=r"HTTP 403") as raised:
-        _call(activity, f"{REFUSED_PREFIX}-secret")
-    assert "refused-secret" not in str(raised.value)
+    with pytest.raises(Exception) as raised:
+        _call(activity, f"{FORBIDDEN_PREFIX}-secret")
+    assert not isinstance(raised.value, NonRetryableError)
 
 
 def test_the_fake_sidecar_would_see_a_token_sent_outside_a_session(setup):

@@ -55,7 +55,8 @@ callers, and each tool call is still authorized as its own run's user. Every
 request starts its run through the sidecar with the caller's token, so the run
 gets the caller's session, and each tool activity calls `mcp_client_factory`
 with an auth bound to it. A run started by calling the `DurableAgent` directly
-has no user. A refused session (401 or 403) is a non-retryable tool error.
+has no user. When the sidecar refuses the run's session, the tool call fails
+without retries and the model sees why as the tool's error.
 
 ### Crash Recovery Test
 

@@ -6,8 +6,11 @@
 A shared ``MCPClient`` sends requests from a thread started long before the
 activity, so it cannot carry the activity's session.  With an
 ``mcp_client_factory`` each MCP tool activity builds its own client from
-``mcp_client_factory(DiagridIdentityAuth(session))`` and stops it after the call.  A 401 or 403 answered to the session fails the
-activity as non-retryable; the workflow hands the model that as a tool error.
+``mcp_client_factory(DiagridIdentityAuth(session))`` and stops it after the
+call.  Build that client on :class:`diagrid.identity.http.AsyncClient`: it
+raises a :class:`WorkflowSessionError` when the sidecar refuses the session,
+and the activity then fails as non-retryable with the model-visible text from
+:func:`map_session_error`, which the workflow hands the model as a tool error.
 """
 
 from __future__ import annotations
@@ -17,9 +20,17 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from dapr.ext.workflow import TaskFailedError
+
+# dapr 1.19.0 defines NonRetryableError only in this private module and does
+# not re-export it from dapr.ext.workflow; move to the public name once it does.
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 
-from diagrid.identity.workflow import SESSION_PROPAGATION, WorkflowSession
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    WorkflowSession,
+    map_session_error,
+)
 
 if TYPE_CHECKING:
     from strands.tools.mcp import MCPClient
@@ -30,7 +41,11 @@ logger = logging.getLogger(__name__)
 
 McpClientFactory = Callable[["DiagridIdentityAuth"], "MCPClient"]
 
-__all__ = ["SESSION_PROPAGATION", "McpClientFactory", "NonRetryableError"]
+__all__ = [
+    "SESSION_PROPAGATION",
+    "McpClientFactory",
+    "NonRetryableError",
+]
 
 
 def _is_mcp_tool(tool: Any) -> bool:
@@ -54,6 +69,35 @@ def warn_shared_mcp_tools(
             )
 
 
+def _session_error_in(error: BaseException) -> Optional[WorkflowSessionError]:
+    """The :class:`WorkflowSessionError` behind *error*, else ``None``.
+
+    Strands wraps a transport failure in its own errors and anyio's exception
+    groups, so this walks causes, contexts and group members.
+    """
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, WorkflowSessionError):
+            return current
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e)
+    return None
+
+
+def _succeeded(events: list[Any]) -> bool:
+    """Whether the last event is a tool result that did not fail."""
+    if not events or not isinstance(events[-1], dict):
+        return False
+    result = events[-1].get("tool_result") or events[-1].get("toolResult")
+    return isinstance(result, dict) and result.get("status") != "error"
+
+
 async def _collect(stream: Any) -> list[Any]:
     return [event async for event in stream]
 
@@ -66,33 +110,39 @@ async def _run_on_own_client(
 ) -> list[Any]:
     from strands.tools.mcp import MCPAgentTool
 
-    from diagrid.agent.strands._session_auth import SessionAuth
+    from diagrid.identity.auth import DiagridIdentityAuth
 
-    auth = SessionAuth(session)
-    client = factory(auth)
-    events: list[Any] = []
-    rejected: Optional[int] = None
+    client = factory(DiagridIdentityAuth(session))
     try:
         await asyncio.to_thread(client.start)
-        try:
-            own = MCPAgentTool(
-                tool.mcp_tool, client, tool.tool_name, getattr(tool, "timeout", None)
-            )
-            events = await _collect(own.stream(tool_use, {}))
-        finally:
-            # A refusal of the session teardown on stop must not discard a
-            # call that already ran, so only refusals before it count.
-            rejected = auth.rejected_status
-            await asyncio.to_thread(client.stop, None, None, None)
-    except Exception:
-        rejected = auth.rejected_status if rejected is None else rejected
-        if rejected is None:
+    except Exception as e:
+        refused = _session_error_in(e)
+        if refused is None:
             raise
-    if rejected is not None:
-        raise NonRetryableError(
-            f"tool {tool.tool_name} could not act as the run's user: the sidecar "
-            f"refused its workflow session (HTTP {rejected})"
+        raise map_session_error(refused).activity_failure from None
+
+    events: list[Any] = []
+    try:
+        own = MCPAgentTool(
+            tool.mcp_tool, client, tool.tool_name, getattr(tool, "timeout", None)
         )
+        events = await _collect(own.stream(tool_use, {}))
+    finally:
+        # Strands turns a refused call into an error result and keeps the
+        # cause until stop, which raises it.  A call that already succeeded
+        # keeps its result, even if the session teardown is then refused.
+        try:
+            await asyncio.to_thread(client.stop, None, None, None)
+        except Exception as e:
+            refused = _session_error_in(e)
+            if refused is None or _succeeded(events):
+                logger.warning(
+                    "tool=%s | stopping its MCP client failed: %s",
+                    tool.tool_name,
+                    type(refused or e).__name__,
+                )
+            else:
+                raise map_session_error(refused).activity_failure from None
     return events
 
 
@@ -116,11 +166,15 @@ async def run_tool(
 
 
 def session_error_result(error: TaskFailedError, tool_use_id: Any) -> dict[str, Any]:
-    """The model-visible tool error for a session failure; re-raise any other."""
+    """The model-visible tool error for a session failure; re-raise any other.
+
+    The failure's message is the ``tool_error`` text of
+    :func:`map_session_error`, so it never holds the grant.
+    """
     if error.details.error_type != NonRetryableError.__name__:
         raise error
     return {
         "toolUseId": tool_use_id,
         "status": "error",
-        "content": [{"text": f"Error: {error.details.message}"}],
+        "content": [{"text": error.details.message}],
     }

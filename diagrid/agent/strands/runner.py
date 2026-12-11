@@ -118,6 +118,8 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             state_store: Optional DaprStateStore for agent memory persistence.
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
+                Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                refused session fails the call as non-retryable.
         """
         self._agent = agent
         self._mcp_client_factory = mcp_client_factory
