@@ -50,6 +50,22 @@ dapr run --app-id crewai-crash-test --resources-path ./resources -- python3 test
 
 On the second run you should see `TEST PASSED: Crash recovery worked!` confirming that the workflow resumed from where it left off.
 
+### MCP Tool as the User
+
+`mcp_user_agent.py` serves an agent whose `mcps` list holds an `MCPServerHTTP` for another app, `$MCP_APP_ID` (default `user-mcp`), reached through this app's sidecar with service invocation. It needs the `identity` extra (`uv sync --all-packages --extra crewai --extra identity`).
+
+```bash
+cd examples/crewai
+dapr run --app-id crewai-mcp-agent --app-port 5001 --resources-path ./resources -- python3 mcp_user_agent.py
+```
+
+Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. The runner copies the server config for every call and adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers to the copy, so an MCP server that requires a user sees who the run acts for. The config you pass is never changed, and concurrent runs never share headers.
+
+- A run with no user sends neither header.
+- A 401 or 403 from the MCP server fails the activity without a retry, and the model sees it as the tool's error.
+- Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none.
+- Only `MCPServerHTTP` entries in `mcps` are used; tools are discovered at startup with the config's own headers.
+
 ## What It Does
 
 The examples demonstrate how CrewAI tool executions are run as durable Dapr Workflow activities:

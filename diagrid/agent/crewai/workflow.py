@@ -12,7 +12,11 @@ from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     RetryPolicy,
+    TaskFailedError,
 )
+from dapr.ext.workflow._durabletask.task import NonRetryableError
+
+from diagrid.identity.workflow import SESSION_PROPAGATION, workflow_session
 
 from .models import (
     AgentConfig,
@@ -31,6 +35,14 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class WorkflowSessionError(RuntimeError):
+    """A tool's server refused the run's user session (HTTP 401 or 403).
+
+    ``execute_tool_activity`` fails non-retryably on it: the run's session
+    is the same on every attempt, so a retry cannot succeed.
+    """
 
 
 # Global tool registry - tools are registered by the runner
@@ -171,12 +183,27 @@ def agent_workflow(
                 session_id=workflow_input.session_id,
             )
 
-            tool_output_data = yield ctx.call_activity(
-                execute_tool_activity,
-                input=tool_input.to_dict(),
-                retry_policy=retry_policy,
-            )
-            tool_output = ExecuteToolOutput.from_dict(tool_output_data)
+            try:
+                tool_output_data = yield ctx.call_activity(
+                    execute_tool_activity,
+                    input=tool_input.to_dict(),
+                    retry_policy=retry_policy,
+                    propagation=SESSION_PROPAGATION,
+                )
+                tool_output = ExecuteToolOutput.from_dict(tool_output_data)
+            except TaskFailedError as e:
+                # A session failure is not retried; show it to the LLM as
+                # the tool's error so it can answer the user.
+                if e.details.error_type != NonRetryableError.__name__:
+                    raise
+                tool_output = ExecuteToolOutput(
+                    tool_result=ToolResult(
+                        tool_call_id=tool_call.id,
+                        tool_name=tool_call.name,
+                        result=None,
+                        error=e.details.message,
+                    )
+                )
 
             # Create tool result message — include error text so the
             # LLM can see what went wrong and self-correct.
@@ -409,7 +436,8 @@ def execute_tool_activity(
 ) -> dict[str, Any]:
     """Activity that executes a single CrewAI tool.
 
-    This activity:
+    This activity runs under the run's workflow session, so MCP tools call
+    their server as the run's user.  It:
     1. Gets the tool from the registry
     2. Executes the tool with the provided arguments
     3. Returns the result
@@ -420,7 +448,15 @@ def execute_tool_activity(
 
     Returns:
         ExecuteToolOutput as a dictionary
+
+    Raises:
+        NonRetryableError: The tool raised :class:`WorkflowSessionError`.
     """
+    with workflow_session(ctx):
+        return _execute_tool_call(input_data)
+
+
+def _execute_tool_call(input_data: dict[str, Any]) -> dict[str, Any]:
     tool_input = ExecuteToolInput.from_dict(input_data)
     tool_call = tool_input.tool_call
 
@@ -472,6 +508,8 @@ def execute_tool_activity(
         logger.error(f"Error executing tool '{tool_call.name}': {e}")
         if _span:
             _span.set_attribute("error", True)
+        if isinstance(e, WorkflowSessionError):
+            raise NonRetryableError(str(e)) from e
         return ExecuteToolOutput(
             tool_result=ToolResult(
                 tool_call_id=tool_call.id,

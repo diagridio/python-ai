@@ -128,6 +128,14 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             name=self._name,
         )
 
+        # The agent's tools plus, for each MCPServerHTTP in ``agent.mcps``,
+        # its tools wrapped to call the server as the run's user.
+        self._tools: list[Any] = list(getattr(agent, "tools", None) or [])
+        if getattr(agent, "mcps", None):
+            from .mcp_session import resolve_session_mcp_tools
+
+            self._tools.extend(resolve_session_mcp_tools(agent))
+
         # Register workflow and activities
         self._register_workflow_components()
 
@@ -150,10 +158,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         """Register the agent's tools in the global tool registry."""
         clear_tool_registry()
 
-        # Get tools from agent
-        tools = getattr(self._agent, "tools", []) or []
-
-        for tool in tools:
+        for tool in self._tools:
             tool_name = self._get_tool_name(tool)
             tool_def = self._create_tool_definition(tool)
             register_tool(tool_name, tool, tool_def)
@@ -242,11 +247,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
 
     def _get_agent_config(self) -> AgentConfig:
         """Extract serializable agent configuration."""
-        # Get tools
-        tools = getattr(self._agent, "tools", []) or []
         tool_definitions = []
 
-        for tool in tools:
+        for tool in self._tools:
             tool_definitions.append(self._create_tool_definition(tool))
 
         # Get model name
