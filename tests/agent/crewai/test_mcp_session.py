@@ -17,8 +17,10 @@ from diagrid.agent.crewai import mcp_session, runner as runner_mod
 from diagrid.agent.crewai import workflow as workflow_mod
 from diagrid.agent.crewai.mcp_session import (
     SessionMCPTool,
+    _SessionResolver,
+    _SessionTransport,
+    find_session_error,
     resolve_session_mcp_tools,
-    session_server_config,
 )
 from diagrid.agent.crewai.models import (
     AgentConfig,
@@ -35,16 +37,18 @@ from diagrid.agent.crewai.models import (
     ToolResult,
 )
 from diagrid.agent.crewai.workflow import (
-    WorkflowSessionError,
     agent_workflow,
     clear_tool_registry,
     execute_tool_activity,
     get_registered_tool,
     register_tool,
 )
-from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
-from diagrid.identity.outbound import USER_TOKEN_HEADER, _current_user_token
-from diagrid.identity.workflow import SESSION_PROPAGATION, workflow_session
+from diagrid.identity.errors import SessionInvalidError, WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    WorkflowSession,
+    workflow_session,
+)
 
 from .session_ctx import SessionCtx
 
@@ -73,61 +77,82 @@ def _native(name="lookup"):
     )
 
 
-class TestSessionServerConfig:
-    def test_merges_session_headers_into_a_copy(self):
-        server = _server(headers={"X-Trace": "t", USER_TOKEN_HEADER: "static"})
-        token = _current_user_token.set("caller-token")
-        try:
-            with workflow_session(SessionCtx("grant-a", "exec-a")):
-                copy = session_server_config(server)
-        finally:
-            _current_user_token.reset(token)
+def _wrapped(cause):
+    """*cause* inside an anyio group inside CrewAI's error, as a tool raises it."""
+    try:
+        raise RuntimeError("Error executing MCP tool lookup") from ExceptionGroup(
+            "task group", [cause]
+        )
+    except RuntimeError as e:
+        return e
 
-        assert copy is not server
-        assert copy.headers == {
-            "X-Trace": "t",
-            SESSION_HEADER: "grant-a",
-            EXECUTION_HEADER: "exec-a",
-        }
-        assert server.headers == {"X-Trace": "t", USER_TOKEN_HEADER: "static"}
-        assert copy.url == server.url
 
-    def test_not_the_sidecar_gets_no_session(self):
-        server = _server(url="https://mcp.example.com/mcp")
-        with workflow_session(SessionCtx("grant-a")):
-            assert session_server_config(server).headers == {}
+class TestFindSessionError:
+    def test_finds_it_through_causes_and_groups(self):
+        refused = SessionInvalidError()
+        assert find_session_error(_wrapped(refused)) is refused
+
+    def test_none_for_any_other_failure(self):
+        assert find_session_error(_wrapped(MCPAuthenticationError(403))) is None
 
 
 class TestSessionMCPTool:
-    @pytest.mark.parametrize("status", [401, 403])
-    def test_auth_refusal_is_a_session_error(self, status):
+    def test_a_refused_session_raises_the_session_error(self):
         tool = SessionMCPTool(_native(), _server())
-        refused = RuntimeError("tool failed")
-        refused.__cause__ = MCPAuthenticationError(status)
-        with mock.patch.object(MCPNativeTool, "_run", side_effect=refused):
-            with pytest.raises(WorkflowSessionError):
+        refused = SessionInvalidError()
+        with mock.patch.object(MCPNativeTool, "_run", side_effect=_wrapped(refused)):
+            with pytest.raises(WorkflowSessionError) as raised:
                 tool._run()
+        assert raised.value is refused
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_a_plain_auth_refusal_is_not_a_session_error(self, status):
+        """A server refusing the user is not the sidecar refusing the session."""
+        tool = SessionMCPTool(_native(), _server())
+        failure = _wrapped(MCPAuthenticationError(status))
+        with mock.patch.object(MCPNativeTool, "_run", side_effect=failure):
+            with pytest.raises(RuntimeError) as raised:
+                tool._run()
+        assert not isinstance(raised.value, WorkflowSessionError)
+
+    def test_each_call_binds_the_activity_session(self):
+        tool = SessionMCPTool(_native(), _server())
+        with workflow_session(SessionCtx("grant-a", "exec-a")):
+            client = tool._new_client(
+                WorkflowSession(grant="grant-a", execution_id="exec-a")
+            )
+        assert isinstance(client.transport, _SessionTransport)
+        assert client.transport._session.grant == "grant-a"
+
+
+def test_listing_uses_a_transport_bound_to_the_current_session():
+    with workflow_session(SessionCtx("grant-a", "exec-a")):
+        transport, name = _SessionResolver._create_transport(_server())
+    assert isinstance(transport, _SessionTransport)
+    assert transport._session.grant == "grant-a" and name
 
 
 def test_resolve_wraps_only_http_servers(caplog):
     http = _server()
     agent = mock.Mock(mcps=[http, MCPServerSSE(url="http://sse")])
-    agent.get_mcp_tools.return_value = [_native()]
+    with mock.patch.object(
+        _SessionResolver, "resolve", return_value=[_native()]
+    ) as resolve:
+        tools = resolve_session_mcp_tools(agent)
 
-    tools = resolve_session_mcp_tools(agent)
-
-    (listed,) = agent.get_mcp_tools.call_args.args[0]
-    assert listed.url == http.url
+    (listed,) = resolve.call_args.args[0]
+    assert listed is http
     assert [t.server for t in tools] == [http]
     assert "MCPServerSSE" in caplog.text
 
 
 def test_resolve_skips_a_server_that_fails_the_listing(caplog):
     agent = mock.Mock(mcps=[_server()])
-    agent.get_mcp_tools.side_effect = ConnectionError("401")
-
-    assert resolve_session_mcp_tools(agent) == []
+    failure = _wrapped(SessionInvalidError())
+    with mock.patch.object(_SessionResolver, "resolve", side_effect=failure):
+        assert resolve_session_mcp_tools(agent) == []
     assert "skipping MCP server" in caplog.text
+    assert "workflow.no_session" in caplog.text
 
 
 @pytest.fixture

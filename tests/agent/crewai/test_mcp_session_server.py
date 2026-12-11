@@ -22,6 +22,7 @@ from diagrid.agent.crewai.models import ExecuteToolInput, ExecuteToolOutput, Too
 from diagrid.agent.crewai.workflow import (
     clear_tool_registry,
     execute_tool_activity,
+    get_registered_tool,
     register_tool,
 )
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
@@ -32,9 +33,12 @@ from .session_ctx import SessionCtx
 
 REVOKED = "revoked-grant"
 _HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER, "x-trace")
+NO_SESSION = b'{"error": "workflow.no_session"}'
+# The same server under another origin: a redirect there leaves the sidecar.
+OTHER_HOST = "localhost"
 
 
-def _fake_sidecar():
+def _fake_sidecar(off_origin_hits):
     server = FastMCP("fake", stateless_http=True, json_response=True)
 
     @server.tool()
@@ -49,11 +53,34 @@ def _fake_sidecar():
         if scope["type"] == "http":
             headers = dict(scope["headers"])
             grant = headers.get(SESSION_HEADER.encode())
+            if headers.get(b"host", b"").startswith(OTHER_HOST.encode()):
+                off_origin_hits.append(
+                    {k.decode(): v.decode() for k, v in headers.items()}
+                )
+            elif scope["path"] == "/redirect-mcp":
+                # Sends the client off the sidecar, to the same server.
+                port = scope["server"][1]
+                location = f"http://{OTHER_HOST}:{port}/mcp".encode()
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 307,
+                        "headers": [(b"location", location)],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b""})
+                return
             # /user-mcp is a server that requires a user.
-            no_user = scope["path"] == "/user-mcp" and grant is None
-            if no_user or grant == REVOKED.encode():
+            if scope["path"] == "/user-mcp" and grant is None:
                 await send({"type": "http.response.start", "status": 401})
                 await send({"type": "http.response.body", "body": b""})
+                return
+            if grant == REVOKED.encode():
+                json_type = [(b"content-type", b"application/json")]
+                await send(
+                    {"type": "http.response.start", "status": 403, "headers": json_type}
+                )
+                await send({"type": "http.response.body", "body": NO_SESSION})
                 return
             scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         await mcp_app(scope, receive, send)
@@ -62,12 +89,17 @@ def _fake_sidecar():
 
 
 @pytest.fixture(scope="module")
-def sidecar_url():
+def off_origin_hits():
+    return []
+
+
+@pytest.fixture(scope="module")
+def sidecar_url(off_origin_hits):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     config = uvicorn.Config(
-        _fake_sidecar(), host="127.0.0.1", port=port, log_level="error"
+        _fake_sidecar(off_origin_hits), host="127.0.0.1", port=port, log_level="error"
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -85,7 +117,11 @@ def sidecar_url():
 @pytest.fixture
 def server_config(sidecar_url, monkeypatch):
     monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
-    config = MCPServerHTTP(url=f"{sidecar_url}/mcp", headers={"x-trace": "t"})
+    # A credential set on the config is dropped: the call sends the run's own.
+    config = MCPServerHTTP(
+        url=f"{sidecar_url}/mcp",
+        headers={"x-trace": "t", USER_TOKEN_HEADER: "static-token"},
+    )
     native = MCPNativeTool(
         client_factory=lambda: pytest.fail("the shared client factory was used"),
         tool_name="whoami",
@@ -117,7 +153,7 @@ def test_session_headers_reach_the_server(server_config):
         USER_TOKEN_HEADER: None,
         "x-trace": "t",
     }
-    assert server_config.headers == {"x-trace": "t"}
+    assert server_config.headers == {"x-trace": "t", USER_TOKEN_HEADER: "static-token"}
 
 
 def test_run_without_a_user_sends_neither_header(server_config):
@@ -132,7 +168,6 @@ def test_concurrent_runs_are_isolated(server_config):
     with ThreadPoolExecutor(max_workers=len(runs)) as pool:
         seen = list(pool.map(lambda run: _call(SessionCtx(*run)), runs))
     assert [(s[SESSION_HEADER], s[EXECUTION_HEADER]) for s in seen] == runs
-    assert server_config.headers == {"x-trace": "t"}
 
 
 def test_refused_session_fails_non_retryably(server_config):
@@ -141,8 +176,26 @@ def test_refused_session_fails_non_retryably(server_config):
         agent_role="r",
         session_id="s",
     ).to_dict()
-    with pytest.raises(NonRetryableError, match="session"):
+    with pytest.raises(NonRetryableError, match=r"workflow\.no_session") as raised:
         execute_tool_activity(SessionCtx(REVOKED), payload)
+    assert REVOKED not in str(raised.value)
+
+
+def test_a_redirect_off_the_sidecar_carries_no_session(
+    sidecar_url, server_config, off_origin_hits
+):
+    register_tool(
+        "whoami",
+        SessionMCPTool(
+            get_registered_tool("whoami")._tool,
+            MCPServerHTTP(url=f"{sidecar_url}/redirect-mcp"),
+        ),
+    )
+    off_origin_hits.clear()
+    _call(SessionCtx("grant-a", "exec-a"))
+    assert off_origin_hits, "the redirect was not followed"
+    for headers in off_origin_hits:
+        assert SESSION_HEADER not in headers and EXECUTION_HEADER not in headers
 
 
 def test_user_server_lists_tools_only_as_the_user(sidecar_url, monkeypatch):

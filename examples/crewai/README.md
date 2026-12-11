@@ -59,11 +59,11 @@ cd examples/crewai
 dapr run --app-id crewai-mcp-agent --app-port 5001 --resources-path ./resources -- python3 mcp_user_agent.py
 ```
 
-Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. The runner copies the server config for every call and adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers to the copy, so an MCP server that requires a user sees who the run acts for. The config you pass is never changed, and concurrent runs never share headers.
+Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, so an MCP server that requires a user sees who the run acts for. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client.
 
 - A run with no user sends neither header.
-- A 401 or 403 from the MCP server fails the activity without a retry, and the model sees it as the tool's error.
-- Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none.
+- When the sidecar refuses the run's session, the activity fails without a retry and the model sees why as the tool's error. Any other 401 or 403 is an ordinary tool failure.
+- Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none, and neither does a redirect off the sidecar.
 - Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, so the model sees the tools the server shows that user. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
 
 ## What It Does

@@ -14,9 +14,17 @@ from dapr.ext.workflow import (
     RetryPolicy,
     TaskFailedError,
 )
+
+# dapr 1.19.0 defines NonRetryableError only in this private module and does
+# not re-export it from dapr.ext.workflow; move to the public name once it does.
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 
-from diagrid.identity.workflow import SESSION_PROPAGATION, workflow_session
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    map_session_error,
+    workflow_session,
+)
 
 from .models import (
     AgentConfig,
@@ -35,14 +43,6 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class WorkflowSessionError(RuntimeError):
-    """A tool's server refused the run's user session (HTTP 401 or 403).
-
-    ``execute_tool_activity`` fails non-retryably on it: the run's session
-    is the same on every attempt, so a retry cannot succeed.
-    """
 
 
 # Global tool registry - tools are registered by the runner
@@ -528,7 +528,8 @@ def _execute_tool_call(input_data: dict[str, Any]) -> dict[str, Any]:
         if _span:
             _span.set_attribute("error", True)
         if isinstance(e, WorkflowSessionError):
-            raise NonRetryableError(str(e)) from e
+            # The run's session is the same on every attempt, so skip retries.
+            raise map_session_error(e).activity_failure from None
         return ExecuteToolOutput(
             tool_result=ToolResult(
                 tool_call_id=tool_call.id,

@@ -40,8 +40,8 @@ def _sidecar_url() -> str:
 
 def main() -> None:
     mcp_app_id = os.getenv("MCP_APP_ID") or "user-mcp"
-    # The headers here are copied for each call; the session headers are added
-    # to the copy, never to this object.
+    # These headers go on every call; the session headers are added per call,
+    # never to this object.
     mcp_server = MCPServerHTTP(
         url=f"{_sidecar_url()}/v1.0/invoke/{mcp_app_id}/method/mcp",
         headers={"x-example": "crewai-mcp"},
