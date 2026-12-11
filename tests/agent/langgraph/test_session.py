@@ -332,3 +332,76 @@ class TestSessionErrors:
     def test_refusal_without_a_user_is_not_a_session_error(self):
         register_node("tool", _refusing_node(401, {}))
         execute_node_activity(_Ctx(grant=None), _node_input())
+
+
+def _task_failure(activity, input_data: Dict[str, Any]) -> task.TaskFailedError:
+    """Run *activity* and return the failure the workflow sees for it."""
+    with pytest.raises(Exception) as caught:
+        activity(_Ctx(), input_data)
+    details = helpers.new_failure_details(caught.value)
+    return task.TaskFailedError("activity failed", details)
+
+
+def _graph_input(condition: Optional[str] = None) -> Dict[str, Any]:
+    graph = GraphConfig(
+        name="g",
+        nodes=[NodeConfig(name="tool")],
+        edges=[EdgeConfig(source="tool", target="__end__", condition=condition)],
+        entry_point="tool",
+    )
+    return GraphWorkflowInput(
+        graph_config=graph, channel_state=ChannelState(values={"q": "x"})
+    ).to_dict()
+
+
+def _workflow_ctx() -> mock.Mock:
+    ctx = mock.Mock(is_replaying=True)
+    ctx.is_patched.return_value = True
+    return ctx
+
+
+class TestRunOutput:
+    def test_refused_node_puts_the_tool_error_in_the_output(self):
+        register_node("tool", _refusing_node(403, {"error": "workflow.no_session"}))
+        failure = _task_failure(execute_node_activity, _node_input())
+        gen = agent_workflow(_workflow_ctx(), _graph_input())
+        gen.send(None)
+        with pytest.raises(StopIteration) as done:
+            gen.throw(failure)
+        output = done.value.value
+        assert output["status"] == "error"
+        assert output["error"] == failure.details.message
+        assert SessionInvalidError.description in output["error"]
+        assert GRANT not in output["error"]
+
+    def test_refused_condition_puts_the_tool_error_in_the_output(self):
+        def route(state):
+            raise SessionExpiredError()
+
+        register_condition("route", route)
+        cond_input = EvaluateConditionInput(
+            source_node="tool",
+            condition_name="route",
+            channel_state=ChannelState(values={}),
+        )
+        failure = _task_failure(evaluate_condition_activity, cond_input.to_dict())
+        gen = agent_workflow(_workflow_ctx(), _graph_input(condition="route"))
+        gen.send(None)
+        gen.send([ExecuteNodeOutput(node_name="tool").to_dict()])
+        with pytest.raises(StopIteration) as done:
+            gen.throw(failure)
+        output = done.value.value
+        assert output["status"] == "error"
+        assert failure.details.message in output["error"]
+        assert SessionExpiredError.code in output["error"]
+
+    def test_other_failures_still_fail_the_run(self):
+        def node(state):
+            raise ValueError("boom")
+
+        register_node("tool", node)
+        failure = _task_failure(execute_node_activity, _node_input())
+        gen = agent_workflow(_workflow_ctx(), _graph_input())
+        gen.send(None)
+        with pytest.raises(task.TaskFailedError):
+            gen.throw(failure)

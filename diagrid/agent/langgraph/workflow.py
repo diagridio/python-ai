@@ -13,13 +13,20 @@ from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     RetryPolicy,
+    TaskFailedError,
     when_all,
 )
 
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
-from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.errors import (
+    SessionExpiredError,
+    SessionForwardUnsupportedError,
+    SessionInsufficientScopeError,
+    SessionInvalidError,
+    WorkflowSessionError,
+)
 from diagrid.identity.workflow import (
     SESSION_PROPAGATION,
     map_session_error,
@@ -355,7 +362,21 @@ def agent_workflow(
             node_tasks.append(task)
 
         # Wait for all node executions to complete
-        task_results = yield when_all(node_tasks)
+        try:
+            task_results = yield when_all(node_tasks)
+        except TaskFailedError as exc:
+            tool_error = _session_tool_error(exc)
+            if tool_error is None:
+                raise
+            if not ctx.is_replaying:
+                _close_langsmith_parent_trace_async(config)
+            return GraphWorkflowOutput(
+                output=_extract_output(channel_state, graph_config.output_channels),
+                channel_state=channel_state,
+                steps=step,
+                status="error",
+                error=tool_error,
+            ).to_dict()
 
         # Collect outputs and check for errors
         node_outputs: List[ExecuteNodeOutput] = []
@@ -398,12 +419,20 @@ def agent_workflow(
                             thread_id=thread_id,
                             path_map=edge.path_map,
                         )
-                        cond_result = yield ctx.call_activity(
-                            evaluate_condition_activity,
-                            input=cond_input.to_dict(),
-                            retry_policy=retry_policy,
-                            propagation=SESSION_PROPAGATION,
-                        )
+                        try:
+                            cond_result = yield ctx.call_activity(
+                                evaluate_condition_activity,
+                                input=cond_input.to_dict(),
+                                retry_policy=retry_policy,
+                                propagation=SESSION_PROPAGATION,
+                            )
+                        except TaskFailedError as exc:
+                            tool_error = _session_tool_error(exc)
+                            if tool_error is None:
+                                raise
+                            cond_result = EvaluateConditionOutput(
+                                error=tool_error
+                            ).to_dict()
                         cond_output = EvaluateConditionOutput.from_dict(cond_result)
                         if cond_output.error:
                             if not ctx.is_replaying:
@@ -490,6 +519,30 @@ def _fail_fast_on_session_error(fn: _F) -> _F:
             raise mapped.activity_failure from None
 
     return cast(_F, wrapper)
+
+
+# The tool errors map_session_error can produce. They are fixed text, so a
+# failed activity whose message is one of them was refused its session.
+_SESSION_TOOL_ERRORS = frozenset(
+    map_session_error(error_type()).tool_error
+    for error_type in (
+        SessionExpiredError,
+        SessionInvalidError,
+        SessionForwardUnsupportedError,
+        SessionInsufficientScopeError,
+    )
+)
+
+
+def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
+    """The model-visible tool error a refused session failed the activity with.
+
+    ``None`` when *failure* is anything else, so the workflow fails as before.
+    """
+    message = failure.details.message
+    if message in _SESSION_TOOL_ERRORS:
+        return message
+    return None
 
 
 def _build_node_runtime(
