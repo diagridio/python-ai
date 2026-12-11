@@ -1290,7 +1290,7 @@ strands = [
 
 [[package]]
 name = "dapr-agents"
-version = "1.1.1"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1335,9 +1335,9 @@ dependencies = [
     { name = "websockets" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/f3/56ac9327e29add21d54f9853e158aaa0db4ae92440063945afa69b3b4d6a/dapr_agents-1.1.1.tar.gz", hash = "sha256:85312e687eb4b2209414b0fda5e9a1d55f92d30a41496d525d20bf49e9bb3545", size = 3151936, upload-time = "2026-11-10T20:12:23.422Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/ce/218731a0b9ffd0f6679452881cf3e14de27f5ad46f0ae1adb528e9d051be/dapr_agents-1.2.0.tar.gz", hash = "sha256:c32fd95f8d1dc33738bc0732a0ac945cb87633a2eb0d3e57f6b85ea07935bd16", size = 3168994, upload-time = "2026-12-04T23:10:43.163Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/dd/51048041c1e79adb00f8b5be2c832c7097d5afc0b2487bb49356bd33a212/dapr_agents-1.1.1-py3-none-any.whl", hash = "sha256:acb481b05631158fc54943c30b8e99eec224073d857622ca639f7b8a1d18a028", size = 633590, upload-time = "2026-11-10T20:12:21.52Z" },
+    { url = "https://files.pythonhosted.org/packages/be/e1/dd570d88e4dfb0e58733fcbede3ed50243e5f6d28a26c09b784690b7f969/dapr_agents-1.2.0-py3-none-any.whl", hash = "sha256:88100e7f6e77dbba9d7494e4b2591323ea7d2c3ebefd29df8b1b0111a4bc60f9", size = 640815, upload-time = "2026-12-04T23:10:41.468Z" },
 ]
 
 [[package]]
