@@ -18,6 +18,8 @@ from dapr.ext.workflow import (
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
+
 try:
     from langgraph.runtime import ExecutionInfo
 except ImportError:  # pragma: no cover - older langgraph without ExecutionInfo
@@ -342,6 +344,7 @@ def agent_workflow(
                 activity,
                 input=node_input.to_dict(),
                 retry_policy=retry_policy,
+                propagation=SESSION_PROPAGATION,
             )
             node_tasks.append(task)
 
@@ -393,6 +396,7 @@ def agent_workflow(
                             evaluate_condition_activity,
                             input=cond_input.to_dict(),
                             retry_policy=retry_policy,
+                            propagation=SESSION_PROPAGATION,
                         )
                         cond_output = EvaluateConditionOutput.from_dict(cond_result)
                         if cond_output.error:
@@ -479,6 +483,7 @@ def _is_async_only(runnable: Any) -> bool:
     )
 
 
+@with_workflow_session
 def execute_node_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -496,6 +501,10 @@ def execute_node_activity(
 
     Returns:
         ExecuteNodeOutput as a dictionary
+
+    Runs under the run's workflow session, so a tool call made through
+    :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
+    started the run, and as nobody when no user did.
     """
     node_input = ExecuteNodeInput.from_dict(input_data)
     node_name = node_input.node_name
@@ -645,6 +654,7 @@ def execute_node_activity(
     ).to_dict()
 
 
+@with_workflow_session
 def evaluate_condition_activity(
     ctx: WorkflowActivityContext, input_data: Dict[str, Any]
 ) -> Dict[str, Any]:

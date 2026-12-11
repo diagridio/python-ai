@@ -55,6 +55,9 @@ class _ActivityCtx:
     workflow_id = "wf-test"
     task_id = 1
 
+    def get_propagated_history(self):
+        return None
+
 
 def _activity_registry(runner: DaprWorkflowGraphRunner) -> Any:
     """The durabletask registry behind the runner's ``WorkflowRuntime``.
@@ -87,11 +90,20 @@ class _InlineWorkflowContext:
         self._registry = _activity_registry(runner)
         self._patched = patched
         self.scheduled: List[str] = []
+        self.propagations: List[Any] = []
 
     def is_patched(self, patch_name: str) -> bool:
         return self._patched
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
+        self.propagations.append(propagation)
         if isinstance(activity, str):
             registered = self._registry.get_activity(activity)
             if registered is None:

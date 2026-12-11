@@ -69,6 +69,14 @@ class _FakeActivityCtx:
         self.workflow_id = workflow_id
         self.task_id = task_id
 
+    def get_propagated_history(self):
+        return None
+
+
+def _mock_ctx() -> mock.Mock:
+    """A ``mock.Mock`` activity context with no propagated history."""
+    return mock.Mock(**{"get_propagated_history.return_value": None})
+
 
 class _RuntimeCapturingNode:
     """A RunnableCallable-like node that records the injected runtime/config.
@@ -267,7 +275,7 @@ class TestExecuteNodeActivity(unittest.TestCase):
         clear_registries()
 
     def test_node_not_found(self):
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = ExecuteNodeInput(
             node_name="nonexistent",
             channel_state=ChannelState(),
@@ -286,7 +294,7 @@ class TestExecuteNodeActivity(unittest.TestCase):
 
         register_node("my_node", my_node)
 
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = ExecuteNodeInput(
             node_name="my_node",
             channel_state=ChannelState(values={"input": 5}),
@@ -307,7 +315,7 @@ class TestExecuteNodeActivity(unittest.TestCase):
 
         register_node("failing", failing_node)
 
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = ExecuteNodeInput(
             node_name="failing",
             channel_state=ChannelState(),
@@ -344,7 +352,7 @@ class TestEvaluateConditionActivity(unittest.TestCase):
         clear_registries()
 
     def test_condition_not_found(self):
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = EvaluateConditionInput(
             source_node="node_a",
             condition_name="nonexistent",
@@ -363,7 +371,7 @@ class TestEvaluateConditionActivity(unittest.TestCase):
 
         register_condition("my_cond", my_condition)
 
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = EvaluateConditionInput(
             source_node="node_a",
             condition_name="my_cond",
@@ -382,7 +390,7 @@ class TestEvaluateConditionActivity(unittest.TestCase):
 
         register_condition("multi_cond", my_condition)
 
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
         input_data = EvaluateConditionInput(
             source_node="node_a",
             condition_name="multi_cond",
@@ -403,7 +411,7 @@ class TestEvaluateConditionActivity(unittest.TestCase):
 
         register_condition("router", routing_condition)
 
-        ctx = mock.Mock()
+        ctx = _mock_ctx()
 
         # Test low path
         input_data = EvaluateConditionInput(
@@ -468,7 +476,7 @@ class TestEvaluateConditionActivity(unittest.TestCase):
             path_map=path_map,
         ).to_dict()
         return EvaluateConditionOutput.from_dict(
-            evaluate_condition_activity(mock.Mock(), input_data)
+            evaluate_condition_activity(_mock_ctx(), input_data)
         )
 
     def test_path_map_maps_label_to_node(self):
@@ -546,7 +554,7 @@ class TestEvaluateConditionLangSmithParent(unittest.TestCase):
             mock.patch.object(RunTree, "patch"),
         ):
             output = EvaluateConditionOutput.from_dict(
-                evaluate_condition_activity(mock.Mock(), input_data)
+                evaluate_condition_activity(_mock_ctx(), input_data)
             )
         return output, seen
 
