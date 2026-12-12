@@ -110,13 +110,14 @@ def _text_of(content: List[Any]) -> str:
 
 
 def _first_session_error(
-    group: BaseExceptionGroup[WorkflowSessionError],
-) -> WorkflowSessionError:
+    group: BaseExceptionGroup[BaseException],
+) -> Optional[WorkflowSessionError]:
     """The first refusal in *group*, which the MCP client's task group raised."""
-    error: Any = group
+    sessions, _ = group.split(WorkflowSessionError)
+    error: Any = sessions
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
-    return cast(WorkflowSessionError, error)
+    return cast(Optional[WorkflowSessionError], error)
 
 
 @with_workflow_session
@@ -124,7 +125,8 @@ async def call_mcp_tool(ctx: WorkflowActivityContext, call: Dict[str, Any]) -> s
     """Call one MCP tool through the sidecar, as the run's user if it has one."""
     try:
         async with AsyncClient(headers=sidecar_headers()) as http_client:
-            # mcp 1.x annotates http_client as httpx.AsyncClient; httpx2 works.
+            # mcp 1.x annotates http_client as httpx.AsyncClient, so a type
+            # checker rejects the identity client; it works at runtime.
             async with streamable_http_client(
                 mcp_url(),
                 http_client=http_client,  # type: ignore[arg-type]
@@ -134,8 +136,11 @@ async def call_mcp_tool(ctx: WorkflowActivityContext, call: Dict[str, Any]) -> s
                     result = await session.call_tool(
                         call["tool"], call.get("arguments") or {}
                     )
-    except* WorkflowSessionError as group:
+    except BaseExceptionGroup as group:
+        # A refusal fails the activity without retry, even beside other errors.
         error = _first_session_error(group)
+        if error is None:
+            raise
         raise map_session_error(error).activity_failure from None
     return _text_of(result.content)
 

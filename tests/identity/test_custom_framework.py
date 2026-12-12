@@ -27,6 +27,7 @@ from mcp.server.fastmcp import FastMCP
 
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
 from diagrid.identity.auth import workflow_session_headers
+from diagrid.identity.errors import SessionExpiredError
 from diagrid.identity.outbound import (
     USER_TOKEN_HEADER,
     clear_current_token,
@@ -292,3 +293,12 @@ def test_refused_session_fails_the_activity_without_retry(
         example.call_http_tool(ctx, None)
     for failure in (mcp_failure.value, http_failure.value):
         assert GRANT not in str(failure)
+
+
+def test_a_refusal_beside_another_error_is_still_found() -> None:
+    refusal = SessionExpiredError()
+    group = ExceptionGroup(
+        "task group", [OSError("reset"), ExceptionGroup("inner", [refusal])]
+    )
+    assert example._first_session_error(group) is refusal
+    assert example._first_session_error(ExceptionGroup("g", [OSError()])) is None
