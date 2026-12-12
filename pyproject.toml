@@ -45,6 +45,8 @@ classifiers = [
 dependencies = [
     "dapr[workflow]>=1.19.0",
     "diagrid-cli>=0.1.0",
+    # First grpcio offering hybrid post-quantum key exchange by default; drop once the dapr floor requires it.
+    "grpcio>=1.83.0",
 ]
 
 [project.urls]
