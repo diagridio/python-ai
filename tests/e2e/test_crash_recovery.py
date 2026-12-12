@@ -11,9 +11,9 @@ Each test uses a subprocess approach:
 
 All tests assert only what crash recovery guarantees: the crashed
 activity (tool/node) re-executes successfully after process restart.
-LangGraph and Deep Agents are deterministic (no LLM).
-Agent frameworks (PydanticAI, OpenAI Agents, CrewAI, Strands) require
-an LLM in the subprocess but only to reach the crashing tool; the
+LangGraph, Deep Agents and Pydantic AI (driven by a ``FunctionModel``) are
+deterministic (no LLM). Agent frameworks (OpenAI Agents, CrewAI, Strands)
+require an LLM in the subprocess but only to reach the crashing tool; the
 crash and resume are deterministic.
 """
 
@@ -533,79 +533,99 @@ def _agent_crash_preamble(state_file: Path) -> str:
 
 
 def _write_pydantic_ai_crash_helper(state_file: Path) -> str:
-    """Write a PydanticAI crash-recovery helper script.
+    """Write a Pydantic AI crash-recovery helper script.
 
-    Crash is deterministic: ``os._exit(1)`` fires right after the workflow
-    is scheduled (run 1). On run 2 the script polls until the workflow
-    completes or fails.
+    Deterministic, no LLM: a ``FunctionModel`` calls three tools in turn, and
+    the second one kills the process (``os._exit(1)``) on run 1, after the
+    first tool's activity has completed. On run 2 the workflow runtime resumes
+    the workflow, and the script records each tool's executions and the final
+    status.
     """
     script_path = state_file.with_name(state_file.stem + "_script.py")
-    ollama_model = os.environ.get("OLLAMA_MODEL", "qwen3:0.6b")
     script_content = _agent_crash_preamble(state_file)
-    script_content += textwrap.dedent(f"""\
+    script_content += textwrap.dedent("""\
 
-        import sys
-        # Bypass test shadow paths for pydantic_ai
-        sys.path = [p for p in sys.path if "site-packages" in p or "tests" not in p]
-
+        from dapr.ext.workflow import DaprWorkflowClient, WorkflowRuntime
         from pydantic_ai import Agent
-        from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner
+        from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+        from pydantic_ai.models.function import FunctionModel
+        from diagrid.agent.pydantic_ai import DaprWorkflowDurability, run_durable
+
+        STEPS = ("step_one", "step_two", "step_three")
 
 
-        def get_weather(city: str) -> str:
-            \"\"\"Get the current weather for a city.\"\"\"
-            return f"The weather in {{city}} is sunny and 22 degrees Celsius"
+        def respond(messages, info):
+            turn = (len(messages) - 1) // 2
+            if turn < len(STEPS):
+                return ModelResponse(parts=[ToolCallPart(STEPS[turn], {})])
+            return ModelResponse(parts=[TextPart("all steps done")])
 
 
         agent = Agent(
-            "openai:{ollama_model}",
-            system_prompt=(
-                "You are a helpful weather assistant. "
-                "When asked about weather, use the get_weather tool."
-            ),
-            tools=[get_weather],
-        )
-
-        runner = DaprWorkflowAgentRunner(
-            agent=agent,
+            FunctionModel(respond),
             name="crash_recovery_pydantic_e2e",
-            max_iterations=10,
+            capabilities=[DaprWorkflowDurability()],
         )
 
 
-        async def main():
-            try:
-                runner.start()
-                await asyncio.sleep(1)
-
-                if not state["workflow_scheduled"]:
-                    async for event in runner.run_async(
-                        user_message="What is the weather in Tokyo?",
-                        session_id=SESSION_ID,
-                    ):
-                        if event["type"] == "workflow_started":
-                            state["workflow_scheduled"] = True
-                            state["workflow_id"] = event.get("workflow_id")
-                            save_state(state)
-                            os._exit(1)
-                else:
-                    wf_id = state.get("workflow_id")
-                    if wf_id:
-                        for _ in range(90):
-                            await asyncio.sleep(1)
-                            ws = runner._workflow_client.get_workflow_state(
-                                instance_id=wf_id,
-                            )
-                            if ws and ws.runtime_status in (
-                                WorkflowStatus.COMPLETED,
-                                WorkflowStatus.FAILED,
-                            ):
-                                break
-            finally:
-                runner.shutdown()
+        def record(step):
+            state.setdefault("executed", []).append(step)
+            save_state(state)
 
 
-        asyncio.run(main())
+        @agent.tool_plain
+        async def step_one() -> str:
+            record("step_one")
+            return "step one done"
+
+
+        @agent.tool_plain
+        async def step_two() -> str:
+            record("step_two")
+            if state["run_count"] == 1:
+                os._exit(1)
+            return "step two done"
+
+
+        @agent.tool_plain
+        async def step_three() -> str:
+            record("step_three")
+            return "step three done"
+
+
+        def crash_recovery_workflow(ctx, prompt):
+            result = yield from run_durable(ctx, lambda: agent.run(prompt))
+            return result.output
+
+
+        runtime = WorkflowRuntime()
+        runtime.register_workflow(crash_recovery_workflow)
+        DaprWorkflowDurability.register_agent(agent, runtime)
+        # Starting the runtime also picks up the workflow run 1 left in flight.
+        runtime.start()
+        try:
+            client = DaprWorkflowClient()
+            if not state["workflow_scheduled"]:
+                # Saved first: the workflow can reach the crashing tool before this script runs on.
+                state["workflow_id"] = f"pydantic-crash-{os.getpid()}"
+                state["workflow_scheduled"] = True
+                save_state(state)
+                client.schedule_new_workflow(
+                    crash_recovery_workflow,
+                    input="Run all steps.",
+                    instance_id=state["workflow_id"],
+                )
+            ws = client.wait_for_workflow_completion(
+                state["workflow_id"], timeout_in_seconds=90
+            )
+            if ws is not None and ws.runtime_status in (
+                WorkflowStatus.COMPLETED,
+                WorkflowStatus.FAILED,
+            ):
+                state["final_status"] = ws.runtime_status.name
+                save_state(state)
+        finally:
+            runtime.shutdown()
     """)
     script_path.write_text(script_content)
     return str(script_path)
@@ -861,13 +881,14 @@ def _write_strands_crash_helper(state_file: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.ollama
 @pytest.mark.integration
 def test_crash_recovery_pydantic_ai() -> None:
-    """Test that Dapr resumes a PydanticAI workflow after process crash.
+    """Test that Dapr resumes a Pydantic AI workflow after a process crash.
 
-    Run 1: schedules workflow then crashes (os._exit(1)).
-    Run 2: polls the existing workflow until it completes.
+    Run 1: the second tool kills the process (os._exit(1)) mid-activity.
+    Run 2: the workflow runtime resumes the workflow, which completes. The
+    first tool's activity had completed, so it doesn't run again; the second
+    one never reported a result, so it does.
     """
     unique = uuid.uuid4().hex[:8]
     state_file = Path(f"/tmp/e2e_crash_pydantic_{unique}.json")
@@ -882,6 +903,13 @@ def test_crash_recovery_pydantic_ai() -> None:
             resume_timeout=180,
         )
         assert final_state["workflow_scheduled"] is True, "workflow was not scheduled"
+        assert final_state.get("final_status") == "COMPLETED", final_state
+        assert final_state["executed"] == [
+            "step_one",
+            "step_two",
+            "step_two",
+            "step_three",
+        ]
     finally:
         state_file.unlink(missing_ok=True)
         Path(helper_script).unlink(missing_ok=True)

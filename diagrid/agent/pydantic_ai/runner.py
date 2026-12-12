@@ -1,262 +1,132 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Runner for executing Pydantic AI agents as Dapr Workflows."""
+"""Run a durable Pydantic AI agent on Diagrid Catalyst."""
 
-import json
+from __future__ import annotations
+
 import logging
 import uuid
-from typing import Any, AsyncIterator, Optional, TYPE_CHECKING
+from collections.abc import AsyncIterator, Generator
+from typing import Any, Optional
 
-from diagrid.agent.core.types.type import SupportedFrameworks
-from diagrid.agent.core.workflow import BaseWorkflowRunner
+from dapr.ext.workflow import DaprWorkflowContext
+from pydantic_core import to_jsonable_python
+from pydantic_ai.agent.abstract import AbstractAgent
+from pydantic_ai.exceptions import UserError
 
-from .models import (
-    AgentConfig,
-    AgentWorkflowInput,
-    AgentWorkflowOutput,
-    Message,
-    MessageRole,
-    ToolDefinition,
-)
-from .utils import get_pydantic_ai_tools
-from .workflow import (
-    agent_workflow,
-    call_llm_activity,
-    execute_tool_activity,
-    register_tool,
-    clear_tool_registry,
-    set_default_workflow_input_factory,
-)
+from ._bridge import run_durable
+from ._capability import DaprWorkflowDurability
 
-if TYPE_CHECKING:
-    from pydantic_ai import Agent
+try:
+    from diagrid.agent.core.types.type import SupportedFrameworks
+    from diagrid.agent.core.workflow import BaseWorkflowRunner
+except ImportError as exc:  # pragma: no cover - depends on the installed extras
+    raise ImportError(
+        "`DaprWorkflowAgentRunner` needs the `agent-core` extra: install "
+        "`diagrid[pydantic_ai,agent-core]`. `DaprWorkflowDurability` and `run_durable` work "
+        "without it."
+    ) from exc
 
 logger = logging.getLogger(__name__)
 
+__all__ = ("DaprWorkflowAgentRunner",)
+
 
 class DaprWorkflowAgentRunner(BaseWorkflowRunner):
-    """Runner that executes Pydantic AI agents as Dapr Workflows.
+    """Run a durable Pydantic AI agent as a Dapr workflow, with Diagrid Catalyst's platform features.
 
-    This runner wraps a Pydantic AI Agent and executes it using Dapr
-    Workflows, making each tool execution a durable activity. This provides:
+    The agent gets its durability from its `DaprWorkflowDurability` capability. The runner registers
+    the agent's activities and a workflow that runs the agent on a task, under the workflow name
+    Catalyst expects, `dapr.pydanticai.<Name>.workflow`. On top, it adds what every Diagrid runner
+    has: the agent's metadata in the Catalyst agent registry, the agent memory state store,
+    `run_async`, `run_sync`, `serve` with telemetry, and serving on Amazon Bedrock AgentCore.
 
-    - Fault tolerance: Agents automatically resume from the last successful activity
-    - Durability: Agent state persists and survives process restarts
-    - Observability: Full visibility into agent execution through Dapr's workflow APIs
+    ```python
+    from pydantic_ai import Agent
+    from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner, DaprWorkflowDurability
 
-    Example:
-        ```python
-        from pydantic_ai import Agent
-        from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner
+    agent = Agent(
+        "openai:gpt-6.1-sol",
+        name="weather",
+        instructions="Answer questions about the weather.",
+        capabilities=[DaprWorkflowDurability()],
+    )
 
-        def get_weather(city: str) -> str:
-            return f"Sunny in {city}"
+    runner = DaprWorkflowAgentRunner(agent)
+    runner.serve(port=8001)
+    ```
 
-        agent = Agent(
-            "openai:gpt-4o-mini",
-            system_prompt="You help users check weather.",
-            tools=[get_weather],
-        )
-
-        runner = DaprWorkflowAgentRunner(agent=agent, name="weather-agent")
-        runner.start()
-
-        async for event in runner.run_async(
-            user_message="What's the weather in Tokyo?",
-            session_id="session-123",
-        ):
-            print(event)
-
-        runner.shutdown()
-        ```
-
-    Attributes:
-        agent: The Pydantic AI Agent to execute
-        workflow_runtime: The Dapr WorkflowRuntime instance
-        workflow_client: The Dapr WorkflowClient for managing workflows
+    To call the agent from a workflow of your own instead, use `run_durable`.
     """
 
     def __init__(
         self,
-        agent: "Agent",  # type: ignore[type-arg]
+        agent: AbstractAgent[Any, Any],
         *,
-        name: str,
+        name: Optional[str] = None,
         host: Optional[str] = None,
         port: Optional[str] = None,
-        max_iterations: int = 25,
         registry_config: Optional[Any] = None,
         state_store: Optional[Any] = None,
-    ):
-        """Initialize the runner.
+    ) -> None:
+        """Build the runner.
 
         Args:
-            agent: The Pydantic AI Agent to execute
-            name: Required name for the workflow
-            host: Dapr sidecar host (default: localhost)
-            port: Dapr sidecar port (default: 50001)
-            max_iterations: Maximum number of LLM call iterations (default: 25)
-            registry_config: Optional registry configuration for metadata extraction
-            state_store: Optional DaprStateStore for agent memory persistence.
+            agent: The agent to run. It must have a `DaprWorkflowDurability` capability.
+            name: The name the workflow is registered under. Defaults to the capability's name,
+                which defaults to the agent's name.
+            host: Dapr sidecar host. Defaults to the Dapr SDK's.
+            port: Dapr sidecar gRPC port. Defaults to the Dapr SDK's.
+            registry_config: Registry configuration for the agent's Catalyst metadata.
+            state_store: `DaprStateStore` for agent memory. Defaults to the `agent-memory` state
+                store when the sidecar has one.
         """
+        durability = DaprWorkflowDurability.from_agent(agent)
+        if durability is None:
+            raise UserError(
+                "`DaprWorkflowAgentRunner` needs an agent with a `DaprWorkflowDurability` capability: "
+                "add `capabilities=[DaprWorkflowDurability()]` to the `Agent`."
+            )
         self._agent = agent
+        self._durability = durability
 
         super().__init__(
-            name,
+            name or durability.name,
             framework=SupportedFrameworks.PYDANTIC_AI,
             host=host,
             port=port,
-            max_iterations=max_iterations,
             state_store=state_store,
         )
 
-        # Register metadata
         self._register_agent_metadata(
-            agent=self._agent,
+            agent=agent,
             framework=SupportedFrameworks.PYDANTIC_AI,
             registry=registry_config,
-            state_store_name=self._state_store.store_name
-            if self._state_store
-            else None,
+            state_store_name=(
+                self._state_store.store_name if self._state_store else None
+            ),
             name=self._name,
         )
-
-        # Register workflow and activities
         self._register_workflow_components()
 
-        # Register agent's tools in the global registry
-        self._register_agent_tools()
-
     def _register_workflow_components(self) -> None:
-        """Register workflow and activities on the workflow runtime."""
+        agent = self._agent
+
+        def agent_workflow(
+            ctx: DaprWorkflowContext, input_data: dict[str, Any]
+        ) -> Generator[Any, Any, dict[str, Any]]:
+            task = _task(input_data)
+            result = yield from run_durable(ctx, lambda: agent.run(task))
+            return _workflow_output(result.output)
+
         self._workflow_runtime.register_workflow(
             agent_workflow, name=self.workflow_name
         )
-        self._workflow_runtime.register_activity(
-            call_llm_activity, name="call_llm_activity"
-        )
-        self._workflow_runtime.register_activity(
-            execute_tool_activity, name="execute_tool_activity"
-        )
-
-    def _register_agent_tools(self) -> None:
-        """Register the agent's tools in the global tool registry."""
-        clear_tool_registry()
-
-        function_tools = self._get_function_tools()
-
-        for tool_name, tool_info in function_tools.items():
-            # Extract the underlying callable from the tool info
-            tool_callable = getattr(tool_info, "function", None)
-            if tool_callable is None:
-                tool_callable = tool_info
-
-            tool_def = self._create_tool_definition(tool_info, tool_name)
-            register_tool(tool_name, tool_callable, tool_def)
-            logger.info("Registered tool: %s", tool_name)
-
-    def _get_function_tools(self) -> dict[str, Any]:
-        """Get function tools dict from the agent, supporting both old and new APIs."""
-        return get_pydantic_ai_tools(self._agent)
-
-    def _create_tool_definition(self, tool: Any, name: str) -> ToolDefinition:
-        """Create a serializable tool definition from a Pydantic AI tool."""
-        description = getattr(tool, "description", "") or ""
-
-        parameters = None
-        # pydantic-ai v1.61.0+: function_schema.json_schema
-        func_schema = getattr(tool, "function_schema", None)
-        if func_schema is not None:
-            json_schema = getattr(func_schema, "json_schema", None)
-            if json_schema is not None:
-                parameters = json_schema
-        # Fallback for older versions
-        elif hasattr(tool, "parameters_json_schema"):
-            try:
-                schema = tool.parameters_json_schema
-                if callable(schema):
-                    parameters = schema()
-                else:
-                    parameters = schema
-            except Exception:
-                logger.debug("Failed to extract parameters_json_schema", exc_info=True)
-
-        return ToolDefinition(
-            name=name,
-            description=description,
-            parameters=parameters,
-        )
-
-    def _get_agent_config(self) -> AgentConfig:
-        """Extract serializable agent configuration."""
-        function_tools = self._get_function_tools()
-        tool_definitions = []
-
-        for tool_name, tool_info in function_tools.items():
-            tool_definitions.append(self._create_tool_definition(tool_info, tool_name))
-
-        model = getattr(self._agent, "model", None)
-        if model is not None and not isinstance(model, str):
-            # Use model_name first (bare name), then model_id, then str()
-            model = (
-                getattr(model, "model_name", None)
-                or getattr(model, "model_id", None)
-                or str(model)
-            )
-        elif model is None:
-            model = "unknown"
-
-        # Extract system prompt from Pydantic AI agent
-        system_prompt = ""
-        system_prompts = getattr(self._agent, "_system_prompts", [])
-        if system_prompts:
-            # Pydantic AI stores system prompts as a tuple of (static_str | callable)
-            prompt_parts = []
-            for sp in system_prompts:
-                if isinstance(sp, str):
-                    prompt_parts.append(sp)
-                elif callable(sp):
-                    try:
-                        result = sp()
-                        if isinstance(result, str):
-                            prompt_parts.append(result)
-                    except Exception:
-                        logger.debug(
-                            "Failed to call system prompt callable", exc_info=True
-                        )
-            system_prompt = "\n".join(prompt_parts)
-
-        # Fall back to _instructions (list of strings or callables)
-        if not system_prompt:
-            instructions = getattr(self._agent, "_instructions", [])
-            if instructions:
-                prompt_parts = [inst for inst in instructions if isinstance(inst, str)]
-                if prompt_parts:
-                    system_prompt = "\n".join(prompt_parts)
-
-        # Fall back to system_prompt attribute if still empty
-        if not system_prompt:
-            system_prompt = getattr(self._agent, "system_prompt", "") or ""
-            if callable(system_prompt):
-                try:
-                    system_prompt = system_prompt()
-                except Exception:
-                    logger.debug(
-                        "Failed to call system_prompt attribute", exc_info=True
-                    )
-                    system_prompt = ""
-
-        name = getattr(self._agent, "name", None) or "pydantic-ai-agent"
-
-        return AgentConfig(
-            name=name,
-            system_prompt=system_prompt,
-            model=model,
-            tool_definitions=tool_definitions,
-        )
+        self._durability.register(self._workflow_runtime)
 
     # ------------------------------------------------------------------
-    # Framework-specific run methods
+    # Run methods
     # ------------------------------------------------------------------
 
     async def run_async(
@@ -267,59 +137,46 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         workflow_id: Optional[str] = None,
         poll_interval: float = 0.5,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Run the agent with a user message.
+        """Start a workflow that runs the agent on `user_message`, and yield its progress.
 
         Args:
-            user_message: The user's input message
-            session_id: Session ID for the conversation
-            workflow_id: Optional workflow instance ID (generated if not provided)
-            poll_interval: How often to poll for workflow status (seconds)
+            user_message: The task for the agent.
+            session_id: Session identifier, recorded in the workflow input and the events.
+            workflow_id: Workflow instance ID. Generated when not given.
+            poll_interval: Seconds between workflow status polls.
 
         Yields:
-            Event dictionaries with workflow progress updates
+            Event dictionaries: `workflow_started`, `workflow_status_changed`, and finally one of
+            `workflow_completed` (with `final_response`), `workflow_failed` or `workflow_terminated`.
         """
         if not self._started:
             raise RuntimeError("Runner not started. Call start() first.")
-
         assert self._workflow_client is not None
 
         if workflow_id is None:
             workflow_id = f"pydantic-ai-{session_id}-{uuid.uuid4().hex[:8]}"
 
-        messages = [Message(role=MessageRole.USER, content=user_message)]
-
-        workflow_input = AgentWorkflowInput(
-            agent_config=self._get_agent_config(),
-            messages=messages,
-            session_id=session_id,
-            iteration=0,
-            max_iterations=self._max_iterations,
-        )
-
-        workflow_input_dict = workflow_input.to_dict()
-        json.dumps(workflow_input_dict)  # Validate serialization
-
         logger.info("Starting workflow: %s", workflow_id)
         self._workflow_client.schedule_new_workflow(
-            workflow=agent_workflow,
-            input=workflow_input_dict,
+            workflow=self.workflow_name,
+            input={
+                "messages": [{"role": "user", "content": user_message}],
+                "session_id": session_id,
+            },
             instance_id=workflow_id,
         )
-
         yield {
             "type": "workflow_started",
             "workflow_id": workflow_id,
             "session_id": session_id,
         }
 
-        def _parse_output(wf_id: str, output_dict: dict) -> dict:  # type: ignore[type-arg]
-            output = AgentWorkflowOutput.from_dict(output_dict)
+        def _parse_output(wf_id: str, output: dict[str, Any]) -> dict[str, Any]:
             return {
                 "type": "workflow_completed",
                 "workflow_id": wf_id,
-                "final_response": output.final_response,
-                "iterations": output.iterations,
-                "status": output.status,
+                "final_response": output.get("final_response"),
+                "status": output.get("status", "completed"),
             }
 
         async for event in self._poll_workflow(
@@ -337,31 +194,27 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         *,
         workflow_id: Optional[str] = None,
         timeout: float = 300.0,
-    ) -> AgentWorkflowOutput:
-        """Run the agent synchronously and wait for completion."""
+    ) -> Any:
+        """Run the agent on `user_message` in a workflow and return its output as JSON."""
 
-        async def _run():
-            result = None
+        async def _run() -> Any:
             async for event in self.run_async(
                 user_message=user_message,
                 session_id=session_id,
                 workflow_id=workflow_id,
             ):
                 if event["type"] == "workflow_completed":
-                    result = AgentWorkflowOutput(
-                        final_response=event.get("final_response"),
-                        messages=[],
-                        iterations=event.get("iterations", 0),
-                        status=event.get("status", "completed"),
-                    )
-                elif event["type"] == "workflow_failed":
-                    error = event.get("error", {})
+                    return event.get("final_response")
+                if event["type"] == "workflow_failed":
+                    error = event.get("error") or {}
                     raise RuntimeError(
                         f"Workflow failed: {error.get('message', 'Unknown error')}"
                     )
-                elif event["type"] == "workflow_error":
-                    raise RuntimeError(f"Workflow error: {event.get('error')}")
-            return result
+                if event["type"] in ("workflow_error", "workflow_terminated"):
+                    raise RuntimeError(
+                        f"Workflow did not complete: {event.get('error', event['type'])}"
+                    )
+            return None
 
         return self._run_sync(_run(), timeout=timeout)
 
@@ -370,38 +223,42 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
     # ------------------------------------------------------------------
 
     def _setup_telemetry(self) -> None:
-        from diagrid.agent.core.telemetry import (
-            setup_telemetry,
-            instrument_grpc,
-        )
+        from diagrid.agent.core.telemetry import instrument_grpc, setup_telemetry
 
         setup_telemetry(self.__class__.__name__)
         instrument_grpc()
 
     def _setup_serve_defaults(self) -> None:
-        agent_config = self._get_agent_config()
-
-        def _build_workflow_input(task_str: str) -> dict[str, Any]:
-            return AgentWorkflowInput(
-                agent_config=agent_config,
-                messages=[Message(role=MessageRole.USER, content=task_str)],
-                session_id=uuid.uuid4().hex[:8],
-                iteration=0,
-                max_iterations=self._max_iterations,
-            ).to_dict()
-
-        set_default_workflow_input_factory(_build_workflow_input)
+        # The workflow reads the task from `{"task": ...}` input itself, so it needs no input factory.
+        pass
 
     async def _serve_run(
         self,
         request: dict[str, Any],
         session_id: str,
     ) -> AsyncIterator[dict[str, Any]]:
-        task = request.get("task", "")
-        async for event in self.run_async(user_message=task, session_id=session_id):
+        async for event in self.run_async(
+            user_message=request.get("task", ""), session_id=session_id
+        ):
             yield event
 
     @property
-    def agent(self) -> "Agent":  # type: ignore[type-arg]
-        """The Pydantic AI agent being executed."""
+    def agent(self) -> AbstractAgent[Any, Any]:
+        """The Pydantic AI agent being run."""
         return self._agent
+
+
+def _task(input_data: dict[str, Any]) -> str:
+    """The task in the workflow's input: the first user message, or a `task` from an orchestrator."""
+    for message in input_data.get("messages") or ():
+        if message.get("role") == "user":
+            return str(message.get("content") or "")
+    return str(input_data.get("task") or "")
+
+
+def _workflow_output(output: Any) -> dict[str, Any]:
+    """The workflow's result for the agent's output, as JSON.
+
+    A run that fails fails the workflow, so a completed workflow always carries an answer.
+    """
+    return {"final_response": to_jsonable_python(output), "status": "completed"}

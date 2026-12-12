@@ -101,13 +101,21 @@ claude_agents = [
     "diagrid[agent-core]",
 ]
 pydantic_ai = [
-    # Use pydantic-ai-slim with selected extras instead of the `pydantic-ai`
-    # meta-package, which pulls in `pydantic-ai-slim[mistral,logfire,...]`
-    # — `mistral` brings mistralai 2.x (semconv 0.60b1 pin) and `logfire`
-    # brings opentelemetry-sdk; together those are unsatisfiable with each
-    # other's OTel constraints.
-    "pydantic-ai-slim[openai]>=1.89.1",
-    "diagrid[agent-core]",
+    # 2.79 or later: `DaprWorkflowDurability` is built on Pydantic AI's public
+    # durable execution API (`pydantic_ai.durable_exec`), and from 2.79 that API
+    # prepares function tool arguments for engines like it, so a secret crosses
+    # into an activity with its value instead of its '**********' mask. Below 3:
+    # a major release can change that API.
+    #
+    # No provider extra: the agent's model is the user's choice, and every
+    # Pydantic AI release with that API pins its `openai` extra to openai 3,
+    # which this lock can't hold while crewai caps openai below 3.
+    #
+    # No `diagrid[agent-core]` either: the capability needs only
+    # `dapr[workflow]`, a base dependency. `DaprWorkflowAgentRunner`, which adds
+    # Catalyst's platform features, needs agent-core, and with it about a
+    # hundred packages the capability doesn't use.
+    "pydantic-ai-slim>=2.79.0,<3",
 ]
 deepagents = [
     "deepagents>=0.5.6",
