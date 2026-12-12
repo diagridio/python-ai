@@ -577,12 +577,12 @@ class DaprWorkflowParameterTransports(ParameterTransports):
             return
         self._warned_of_secrets.add(tool)
         logger.warning(
-            "Tool %r got a secret in its arguments (%s). A tool call's arguments are its "
+            "Tool %r got %d secret argument(s). A tool call's arguments are its "
             "activity's input, which Dapr stores in the workflow's history in plaintext, so the "
             "secret's value is stored there too. Give the tool its credentials from the worker's "
             "environment or a Dapr secret store instead. See %s",
             params.name,
-            ", ".join(secret),
+            len(secret),
             _SECRETS_DOCS,
         )
 
