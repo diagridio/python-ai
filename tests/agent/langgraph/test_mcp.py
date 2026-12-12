@@ -310,9 +310,7 @@ class TestRefusedSession:
             ),
         ],
     )
-    def test_refusal_fails_the_node_without_retry(
-        self, server, response, error, rpc
-    ):
+    def test_refusal_fails_the_node_without_retry(self, server, response, error, rpc):
         server.refuse_with = response
         server.refuse_on = rpc
         _register_agent([])

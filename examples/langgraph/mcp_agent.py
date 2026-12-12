@@ -79,7 +79,10 @@ async def call_tool(state: State) -> dict:
         return {"result": f"no tool named {state['tool']!r}"}
     tools = {tool.name: tool for tool in await load_run_tools(CONNECTION)}
     blocks = await tools[state["tool"]].ainvoke(state["arguments"])
-    result = "".join(block.get("text", "") for block in blocks)
+    if isinstance(blocks, str):
+        result = blocks
+    else:
+        result = "".join(b["text"] for b in blocks if b.get("type") == "text")
     print(f"  [call_tool] {state['tool']} -> {result}", flush=True)
     return {"result": result}
 
