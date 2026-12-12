@@ -31,7 +31,8 @@ from langgraph.graph import END, START, StateGraph
 from diagrid.agent.langgraph import DaprWorkflowGraphRunner
 from diagrid.agent.langgraph.mcp import load_run_tools, sidecar_connection
 
-DEFAULT_SIDECAR = "http://127.0.0.1:3500"
+DEFAULT_SIDECAR_HOST = "127.0.0.1"
+DEFAULT_SIDECAR_PORT = "3500"
 DEFAULT_MCP_APP_ID = "mcp-tools"
 
 
@@ -39,11 +40,10 @@ def _mcp_url() -> str:
     """The MCP server's endpoint, through this app's own sidecar."""
     if os.environ.get("MCP_URL"):
         return os.environ["MCP_URL"]
-    sidecar = os.environ.get("DAPR_HTTP_ENDPOINT") or (
-        f"http://127.0.0.1:{os.environ['DAPR_HTTP_PORT']}"
-        if os.environ.get("DAPR_HTTP_PORT")
-        else DEFAULT_SIDECAR
-    )
+    # The same lookup the identity client uses, so the session goes here.
+    host = os.environ.get("DAPR_RUNTIME_HOST") or DEFAULT_SIDECAR_HOST
+    port = os.environ.get("DAPR_HTTP_PORT") or DEFAULT_SIDECAR_PORT
+    sidecar = os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
     app_id = os.environ.get("MCP_APP_ID", DEFAULT_MCP_APP_ID)
     return f"{sidecar}/v1.0/invoke/{app_id}/method/mcp"
 
