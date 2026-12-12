@@ -24,7 +24,7 @@ credential at all.
 
 Prerequisites:
     1. Required packages: uv sync --all-packages --extra identity
-    2. The MCP client: uv pip install mcp
+    2. The MCP client: uv pip install "mcp>=1.26,<2"
     3. A Catalyst sidecar with the MCP server named by $MCP_SERVER in scope,
        and the app named by $DOWNSTREAM_APP_ID reachable by service invocation.
 

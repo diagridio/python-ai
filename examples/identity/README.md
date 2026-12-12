@@ -177,8 +177,8 @@ run its tool calls as the user. The `diagrid.agent` runners do the same for you.
 1. **Start the run as the user.** The workflow client is built with
    `DaprWorkflowClient(interceptors=start_interceptors())`, and the run is started
    inside `acting_as(token)`. The token goes to the sidecar as `StartInstance`
-   metadata only, never in the workflow input, and the sidecar attaches a session grant to
-   the run.
+   metadata only, never in the workflow input, and the sidecar attaches a session
+   grant to the run.
 2. **Propagate the session.** The workflow schedules each tool activity with
    `propagation=SESSION_PROPAGATION`, so the activity can read the session grant from
    its run's start event.
@@ -205,7 +205,7 @@ sidecar that has the MCP server in scope:
 
 ```bash
 uv sync --all-packages --extra identity
-uv pip install mcp
+uv pip install "mcp>=1.26,<2"
 
 cd examples/identity
 USER_TOKEN=<the user's access token> diagrid dev run --id identity-custom \

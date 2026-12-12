@@ -305,6 +305,14 @@ from diagrid.identity.http import AsyncClient
 from diagrid.identity.start import start_interceptors
 from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
 
+TOOL_URL = "http://127.0.0.1:3500/v1.0/invoke/tools/method/run"  # through the sidecar
+
+
+def get_token() -> str:
+    """The user's access token, called before each start."""
+    ...
+
+
 # A tool activity: decorated, and making its calls on an identity client.
 @with_workflow_session
 async def call_tool(ctx, task):
@@ -322,7 +330,7 @@ def agent_run(ctx, task):
 # The start: a client with the start interceptor, inside acting_as.
 client = DaprWorkflowClient(interceptors=start_interceptors())
 with acting_as(get_token):
-    instance_id = client.schedule_new_workflow(agent_run, input=task)
+    instance_id = client.schedule_new_workflow(agent_run, input={"query": "..."})
 ```
 
 - `start_interceptors()` gives `DaprWorkflowClient(interceptors=...)` an interceptor
@@ -335,7 +343,7 @@ with acting_as(get_token):
   In an ASGI app behind `OAuthMiddleware`, `acting_as_verified_caller(request, config)`
   from `diagrid.identity.asgi` opens the block for the verified caller.
 - For an MCP client, hand it the identity client, for example
-  `streamable_http_client(url, http_client=AsyncClient())`, and address the server
+  `async with AsyncClient() as c: streamable_http_client(url, http_client=c)`, and address the server
   through the sidecar at `<sidecar>/v1.0/diagrid/mcp/<server>/<path>`. On mcp 1.x a
   type checker rejects that argument, which is annotated `httpx.AsyncClient`; it
   works at runtime.
@@ -343,7 +351,8 @@ with acting_as(get_token):
 A tool call in a run started as the user carries the session and execution headers
 and no user token. A tool call in a run with no user carries no credential at all.
 [`examples/identity/custom_framework.py`](https://github.com/diagridio/python-ai/blob/main/examples/identity/custom_framework.py)
-is a complete hand-written workflow doing all three.
+is a complete hand-written workflow doing all three, including the
+[session error](#session-errors) mapping a tool activity needs.
 
 ### `OAuthConfig`
 

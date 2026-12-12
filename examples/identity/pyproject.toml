@@ -9,5 +9,5 @@ dependencies = [
     # service rather than a script, so it declares its own.
     "uvicorn>=0.30",
     # custom_framework.py's MCP client.
-    "mcp>=1.26",
+    "mcp>=1.26,<2",
 ]
