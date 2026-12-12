@@ -1,8 +1,14 @@
 # Diagrid Verified Identity Example
 
-A two-route Starlette service that verifies the calling user's Catalyst token and
-propagates that same caller onto an outbound call. Deliberately minimal — no agent,
-no model, no workflow, no state store, just the `diagrid.identity` surface.
+Two examples of the `diagrid.identity` surface:
+
+- `identity_service.py`, a two-route Starlette service that verifies the calling
+  user's Catalyst token and propagates that same caller onto an outbound call.
+  Deliberately minimal — no agent, no model, no workflow, no state store.
+- `custom_framework.py`, a hand-written Dapr workflow that starts its run as the
+  user and makes its MCP and HTTP tool calls as that user. It is the path for an
+  agent framework that runs its own workflow; see
+  [A custom agent framework](#a-custom-agent-framework).
 
 ## How it works
 
@@ -162,3 +168,50 @@ curl -s http://127.0.0.1:8080/downstream -H "X-Diagrid-User-Token: Bearer $TOKEN
   `attach_identity_headers` on a synchronous client. Both come from
   `diagrid.identity.http` and carry the same send-time read, header clearing and
   origin pinning the factories do, as long as they are the client's last request hook.
+
+## A custom agent framework
+
+`custom_framework.py` is what a framework that runs its own Dapr workflow does to
+run its tool calls as the user. The `diagrid.agent` runners do the same for you.
+
+1. **Start the run as the user.** The workflow client is built with
+   `DaprWorkflowClient(interceptors=start_interceptors())`, and the run is started
+   inside `acting_as(token)`. The token goes to the sidecar as `StartInstance`
+   metadata only, never in the workflow input, and the sidecar attaches a session grant to
+   the run.
+2. **Propagate the session.** The workflow schedules each tool activity with
+   `propagation=SESSION_PROPAGATION`, so the activity can read the session grant from
+   its run's start event.
+3. **Send the session.** Each tool activity is decorated with `with_workflow_session`.
+   Its MCP client runs on `diagrid.identity.http.AsyncClient` and its HTTP call on
+   `Client`, so both send `x-diagrid-workflow-session` and
+   `x-diagrid-workflow-execution` to the sidecar, which exchanges them for a token
+   minted for the tool. The activity never sends a user token, even one left in its
+   context.
+
+A run started without a user has no session, so its tool calls carry no credential.
+When the sidecar refuses a session, the activity fails with `map_session_error`'s
+non-retryable failure, since retrying cannot help.
+
+The MCP server is reached through the sidecar's MCP route,
+`<sidecar>/v1.0/diagrid/mcp/$MCP_SERVER$MCP_PATH` (`identity-tools` and `/mcp` by
+default), and calls the tool named by `$MCP_TOOL` (`whoami` by default). The HTTP
+call is the downstream app's `whoami`, through service invocation as above.
+
+### Run it
+
+Install the MCP client beside the SDK, then run the script behind a Catalyst
+sidecar that has the MCP server in scope:
+
+```bash
+uv sync --all-packages --extra identity
+uv pip install mcp
+
+cd examples/identity
+USER_TOKEN=<the user's access token> diagrid dev run --id identity-custom \
+  -- python3 custom_framework.py
+```
+
+The token must come from the identity provider the project federates, not a
+Microsoft Graph token. Leave `USER_TOKEN` unset to start the run with no user: against
+an MCP server that requires a user, the MCP call is then refused.
