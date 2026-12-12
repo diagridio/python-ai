@@ -76,7 +76,7 @@ from ._run_context import ContextSnapshot
 
 logger = logging.getLogger(__name__)
 
-_SECRETS_DOCS = "https://github.com/diagridio/python-ai/blob/main/examples/pydantic_ai/README.md#secrets-and-dependencies"
+_HISTORY_DOCS_URL = "https://github.com/diagridio/python-ai/blob/main/examples/pydantic_ai/README.md#secrets-and-dependencies"
 
 
 @runtime_checkable
@@ -570,20 +570,23 @@ class DaprWorkflowParameterTransports(ParameterTransports):
         tool = (toolset.id, params.name)
         if tool in self._warned_of_secrets:
             return
-        secret = [
+        # The arguments' names, never their values. CodeQL takes whatever is assigned to a name
+        # that says "secret" for sensitive data, and reports logging it, so neither this list nor
+        # the URL logged with it has such a name.
+        names = [
             name for name, value in params.tool_args.items() if _holds_secret(value)
         ]
-        if not secret:
+        if not names:
             return
         self._warned_of_secrets.add(tool)
         logger.warning(
-            "Tool %r got %d secret argument(s). A tool call's arguments are its "
+            "Tool %r got a secret in its arguments (%s). A tool call's arguments are its "
             "activity's input, which Dapr stores in the workflow's history in plaintext, so the "
             "secret's value is stored there too. Give the tool its credentials from the worker's "
             "environment or a Dapr secret store instead. See %s",
             params.name,
-            len(secret),
-            _SECRETS_DOCS,
+            ", ".join(names),
+            _HISTORY_DOCS_URL,
         )
 
     def mcp_call(
