@@ -69,6 +69,8 @@ pip install "diagrid[holmesgpt]"
 
 > **Note:** Pydantic AI's OpenAI models need the `openai` 3 SDK, but CrewAI needs `openai` below 3, so `pydantic-ai-slim[openai]` can't be installed next to `diagrid[crewai]` or `diagrid[all]`, which includes it. Give a Pydantic AI agent on OpenAI models an environment of its own, or use another model provider, such as Anthropic or Google.
 
+> **Upgrading a Pydantic AI agent from 0.5.5 or earlier:** let its running workflows complete, or terminate them, before you deploy the upgrade. The integration now runs on Pydantic AI's durable execution API. Its workflow keeps its name but schedules different activities, so a workflow that the earlier version started fails when it's replayed. The earlier Python API was removed too. See [Upgrading from 0.5.5 or Earlier](https://github.com/diagridio/python-ai/blob/main/examples/pydantic_ai/README.md#upgrading-from-055-or-earlier).
+
 ## Quickstart
 
 A LangGraph graph whose nodes each run as a durable Dapr Workflow activity, trimmed from [`examples/langgraph/simple_graph.py`](https://github.com/diagridio/python-ai/blob/main/examples/langgraph/simple_graph.py):

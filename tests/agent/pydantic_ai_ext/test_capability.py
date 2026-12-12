@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from dapr.ext.workflow import DaprWorkflowContext, RetryPolicy, WorkflowRuntime
-from pydantic import BaseModel, Json, SecretStr
+from pydantic import BaseModel, Json, Secret, SecretBytes, SecretStr
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import BatchModelRequests
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
@@ -636,6 +636,102 @@ def test_secret_tool_arguments_cross_into_the_activity(
     run_agent(workflows, agent)
     # A JSON dump writes a secret as its mask; the activity has to get its value.
     assert seen == ["hunter2"]
+
+
+class Credentials(BaseModel):
+    user: str
+    token: SecretStr
+
+
+@dataclass
+class ApiKey:
+    key: SecretStr
+
+
+def secret_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "got a secret" in record.getMessage()
+    ]
+
+
+def test_tool_that_gets_a_secret_is_warned_about_once(
+    workflows: InMemoryWorkflows, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = Agent(
+        call_tools(
+            ("login", {"password": "hunter2"}),
+            ("login", {"password": "hunter3"}),
+            ("logout", {}),
+            ("greet", {"name": "Ada"}),
+        ),
+        name="warned",
+        capabilities=[DaprWorkflowDurability()],
+    )
+    passwords: list[str] = []
+
+    @agent.tool_plain
+    async def login(password: SecretStr) -> str:
+        passwords.append(password.get_secret_value())
+        return "logged in"
+
+    @agent.tool_plain
+    async def logout(token: SecretStr | None = None) -> str:
+        return "logged out"
+
+    @agent.tool_plain
+    async def greet(name: str) -> str:
+        return f"Hello, {name}"
+
+    run_agent(workflows, agent)
+
+    assert passwords == ["hunter2", "hunter3"]
+    # Once for `login`, though it ran twice, and not for the tools that got no secret.
+    [warning] = secret_warnings(caplog)
+    assert "Tool 'login' got a secret in its arguments (password)" in warning
+    assert "in plaintext" in warning
+    # It names the argument, and leaves the secret's value out of the log.
+    assert "hunter" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("annotation", "value"),
+    [
+        (SecretBytes, "hunter2"),
+        (Secret[int], 1234),
+        (list[SecretStr], ["hunter2"]),
+        (dict[str, SecretStr], {"production": "hunter2"}),
+        (Credentials, {"user": "ada", "token": "hunter2"}),
+        (ApiKey, {"key": "hunter2"}),
+        (list[Credentials], [{"user": "ada", "token": "hunter2"}]),
+    ],
+)
+def test_secret_inside_a_tool_argument_is_warned_about(
+    workflows: InMemoryWorkflows,
+    caplog: pytest.LogCaptureFixture,
+    annotation: Any,
+    value: Any,
+) -> None:
+    agent = Agent(
+        call_tools(("connect", {"credentials": value, "region": "eu"})),
+        name="nested",
+        capabilities=[DaprWorkflowDurability()],
+    )
+    received: list[object] = []
+
+    async def connect(credentials: Any, region: str) -> str:
+        received.append(credentials)
+        return "connected"
+
+    connect.__annotations__["credentials"] = annotation
+    agent.tool_plain(connect)
+
+    run_agent(workflows, agent)
+
+    assert len(received) == 1
+    [warning] = secret_warnings(caplog)
+    assert "Tool 'connect' got a secret in its arguments (credentials)" in warning
 
 
 def test_tool_retry_policy_resolver_sets_a_policy_or_keeps_a_tool_in_the_workflow(

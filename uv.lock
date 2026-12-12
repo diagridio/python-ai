@@ -52,9 +52,7 @@ exclude-newer = "2026-12-03T23:19:40.336588Z"
 exclude-newer-span = "P1D"
 
 [options.exclude-newer-package]
-pydantic-graph = { timestamp = "2026-12-04T23:19:40.337192Z", span = "PT0S" }
 dapr-agents = { timestamp = "2026-12-04T23:19:40.336853Z", span = "PT0S" }
-pydantic-ai-slim = { timestamp = "2026-12-04T23:19:40.337191Z", span = "PT0S" }
 
 [manifest]
 members = [

@@ -85,7 +85,10 @@ class DaprWorkflowDurability(BaseDurabilityCapability[AgentDepsT]):
 
     Each activity's input, which holds the run's dependencies and its tool calls' arguments,
     secrets included, is stored in the workflow's history in the Dapr state store, in plaintext.
-    Give tools credentials from the worker's environment or a Dapr secret store instead.
+    Give tools credentials from the worker's environment or a Dapr secret store instead. An
+    argument typed as a Pydantic secret, such as `SecretStr`, is no exception: the tool's activity
+    needs its value, so that's what is stored, and the worker logs a warning the first time a tool
+    gets one.
     """
 
     engine_spec: ClassVar[DurabilityEngineSpec] = DurabilityEngineSpec(

@@ -27,14 +27,24 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Generic, Protocol, TypeVar, cast, runtime_checkable
 
-from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    JsonValue,
+    Secret,
+    SecretBytes,
+    SecretStr,
+    TypeAdapter,
+    with_config,
+)
 from pydantic_ai.durable_exec import (
     CapabilityMethodDeclaration,
     CapabilityOperationParams,
@@ -63,6 +73,10 @@ from pydantic_ai.toolsets.function import FunctionToolsetTool
 from pydantic_ai.workspaces import WorkspaceRef
 
 from ._run_context import ContextSnapshot
+
+logger = logging.getLogger(__name__)
+
+_SECRETS_DOCS = "https://github.com/diagridio/python-ai/blob/main/examples/pydantic_ai/README.md#secrets-and-dependencies"
 
 
 @runtime_checkable
@@ -178,6 +192,13 @@ def function_transport(
         # These transports override `prepare_function_call`, so Pydantic AI's dispatch has already
         # dumped the arguments whose parameter takes a `Json` value or a secret: a `Json` value as
         # its JSON string, a secret as its value rather than its mask.
+        #
+        # Sending a secret's value is deliberate. The tool runs in an activity, which gets its
+        # arguments only from its input, so a mask would reach the tool as the secret. It also
+        # means Dapr stores the value in the workflow's history in plaintext, the opposite of
+        # what `SecretStr` promises. `DaprWorkflowDurability`'s docstring and "Secrets and
+        # Dependencies" in examples/pydantic_ai/README.md warn about that, and
+        # `prepare_function_call` logs a warning the first time a tool gets one.
         return _Call(
             name=params.name,
             tool_args=_FUNCTION_TOOL_ARGS.dump_python(
@@ -207,6 +228,23 @@ def function_transport(
         )
 
     return _Transport(_CALL, dump, load)
+
+
+def _holds_secret(value: object) -> bool:
+    """Whether a validated tool argument is, or holds, a `SecretStr`, `SecretBytes` or `Secret[T]`."""
+    if isinstance(value, (Secret, SecretStr, SecretBytes)):
+        return True
+    if isinstance(value, BaseModel):
+        return _holds_secret(value.__dict__) or _holds_secret(value.model_extra)
+    if is_dataclass(value) and not isinstance(value, type):
+        return any(
+            _holds_secret(getattr(value, field.name, None)) for field in fields(value)
+        )
+    if isinstance(value, Mapping):
+        return any(_holds_secret(item) for item in value.values())
+    return isinstance(value, (list, tuple, set, frozenset)) and any(
+        _holds_secret(item) for item in value
+    )
 
 
 @dataclass
@@ -477,6 +515,9 @@ class DaprWorkflowParameterTransports(ParameterTransports):
         self._restore = restore
         self._toolsets = toolsets
         self._engine_spec = engine_spec
+        # The tools already warned about, by toolset ID and name, so each is warned about once.
+        # Activities run on the worker's event loop, so one thread reads it and adds to it.
+        self._warned_of_secrets: set[tuple[str | None, str]] = set()
 
     def model_request(
         self, result_type: object
@@ -515,8 +556,34 @@ class DaprWorkflowParameterTransports(ParameterTransports):
         self, toolset: FunctionToolset[Any], params: ToolsetCallToolParams
     ) -> ToolsetCallToolParams:
         await self._toolsets.get().enter_async_context(toolset)
-        return await revalidate_function_call(
+        params = await revalidate_function_call(
             toolset, params, engine_spec=self._engine_spec
+        )
+        self._warn_of_secret_arguments(toolset, params)
+        return params
+
+    def _warn_of_secret_arguments(
+        self, toolset: FunctionToolset[Any], params: ToolsetCallToolParams
+    ) -> None:
+        # Revalidation has just turned the values that crossed in plaintext back into secrets, so
+        # this is where a tool that takes one can be told apart. See `function_transport`.
+        tool = (toolset.id, params.name)
+        if tool in self._warned_of_secrets:
+            return
+        secret = [
+            name for name, value in params.tool_args.items() if _holds_secret(value)
+        ]
+        if not secret:
+            return
+        self._warned_of_secrets.add(tool)
+        logger.warning(
+            "Tool %r got a secret in its arguments (%s). A tool call's arguments are its "
+            "activity's input, which Dapr stores in the workflow's history in plaintext, so the "
+            "secret's value is stored there too. Give the tool its credentials from the worker's "
+            "environment or a Dapr secret store instead. See %s",
+            params.name,
+            ", ".join(secret),
+            _SECRETS_DOCS,
         )
 
     def mcp_call(

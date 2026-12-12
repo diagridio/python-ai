@@ -32,6 +32,7 @@ import heapq
 import itertools
 import logging
 import sys
+import threading
 import weakref
 from asyncio.tasks import _enter_task, _leave_task
 from collections import deque
@@ -80,6 +81,7 @@ class _InlineExecutor(Executor):
         return future
 
 
+# It keeps no state, so the workflows the worker runs on its other threads can all use this one.
 _INLINE_EXECUTOR = _InlineExecutor()
 
 _CURRENT_LOOP: ContextVar[_WorkflowLoop | None] = ContextVar(
@@ -98,6 +100,12 @@ class _ExecutionRuns:
 _EXECUTION_RUNS: weakref.WeakKeyDictionary[DaprWorkflowContext, _ExecutionRuns] = (
     weakref.WeakKeyDictionary()
 )
+# The worker runs workflow executions at the same time on a pool of threads. Each one reads and
+# adds only its own record, but they all do it in this one dictionary, so the lock guards that.
+# It's reentrant because an allocation made while it's held can run the garbage collector, which
+# closes a workflow generator the runtime dropped on whichever thread it runs on, and the agent
+# cleanup that follows may start an agent run, which asks for a run key.
+_EXECUTION_RUNS_LOCK = threading.RLock()
 
 
 def current_loop() -> _WorkflowLoop | None:
@@ -112,10 +120,12 @@ def next_run_key(context: DaprWorkflowContext) -> str:
     and the run's number in the order the execution's code starts them. `continue_as_new` keeps the
     instance ID but starts a new execution later in time, so its runs don't reuse the earlier keys.
     """
-    runs = _EXECUTION_RUNS.get(context)
-    if runs is None:
-        started = context.current_utc_datetime.strftime("%Y%m%dT%H%M%S.%fZ")
-        runs = _EXECUTION_RUNS[context] = _ExecutionRuns(started, itertools.count())
+    with _EXECUTION_RUNS_LOCK:
+        runs = _EXECUTION_RUNS.get(context)
+        if runs is None:
+            started = context.current_utc_datetime.strftime("%Y%m%dT%H%M%S.%fZ")
+            runs = _EXECUTION_RUNS[context] = _ExecutionRuns(started, itertools.count())
+    # The record is this execution's own, and so is the thread, so numbering needs no lock.
     return f"{runs.started}:{next(runs.numbers)}"
 
 
@@ -124,6 +134,13 @@ class _WorkflowLoop(asyncio.BaseEventLoop):
 
     Awaiting an activity or a timer yields the matching Dapr task, so only durable tasks cross a
     yield. Activities run on the worker's own event loop, not on this one.
+
+    The worker runs workflow executions at the same time on a pool of threads, each on one thread
+    from start to finish, so many of these loops are active at once, each on its own thread. A
+    generator the runtime drops while its workflow waits can also be closed by the garbage
+    collector, on whichever thread it runs on. Either way one thread at a time uses a loop, and
+    everything `activated()` sets is local to that thread or to its context, so the loops don't
+    see each other's.
     """
 
     def __init__(self, context: DaprWorkflowContext) -> None:
@@ -189,6 +206,8 @@ class _WorkflowLoop(asyncio.BaseEventLoop):
             finalizer=self._asyncgen_finalizer_hook,
         )
         try:
+            # Pydantic AI keeps this executor in a context variable, as `_CURRENT_LOOP` is, so it's
+            # set for this thread alone, and for the tasks this loop creates while it's set.
             with Agent.using_thread_executor(_INLINE_EXECUTOR):
                 yield
         finally:

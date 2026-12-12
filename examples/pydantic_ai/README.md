@@ -130,6 +130,8 @@ Give the agent `output_type=[str, DeferredToolRequests]`, and send the decision 
 
 Each activity's input holds the run's dependencies and its tool calls' arguments, secrets included, and Dapr stores it in the workflow's history in its state store, in plaintext. Give tools their credentials from the worker's environment or a [Dapr secret store](https://docs.dapr.io/developing-applications/building-blocks/secrets/), not through `deps` or tool arguments.
 
+An argument typed as a Pydantic secret (`SecretStr`, `SecretBytes` or `Secret[T]`) is no exception. Those types mask a value where it's printed or dumped, but a tool's activity needs the value itself, so the value is what its input holds. The worker logs a warning the first time a tool gets a secret in its arguments.
+
 ## Running on Diagrid Catalyst
 
 `DaprWorkflowAgentRunner` wraps the same capability with Diagrid's platform features: it registers the agent in the Catalyst agent registry, uses the `agent-memory` state store, serves the agent over HTTP with `serve()` and telemetry, and can be served on Amazon Bedrock AgentCore. It registers a workflow that runs the agent on a task, under the name Catalyst expects (`dapr.pydanticai.<Name>.workflow`):
@@ -145,4 +147,54 @@ The runner also needs the `agent-core` extra. Install it with your model provide
 
 ```bash
 pip install "diagrid[pydantic_ai,agent-core]" "pydantic-ai-slim[openai]"
+```
+
+## Upgrading from 0.5.5 or Earlier
+
+Up to 0.5.5, `DaprWorkflowAgentRunner` ran an agent loop of its own. It now runs Pydantic AI's loop through `DaprWorkflowDurability`, on Pydantic AI 2.79 or later. The earlier API was removed without a deprecation period.
+
+### Finish or Terminate Running Workflows First
+
+The runner's workflow keeps its name, `dapr.pydanticai.<Name>.workflow`, but it takes a different input and schedules different activities: ones named after the agent, such as `weather-agent__model.request`, where it scheduled `call_llm_activity` and `execute_tool_activity`. So this version can't replay a workflow that the earlier one started. The workflow fails with a `NonDeterminismError` the next time Dapr runs it.
+
+Before you deploy the upgrade, let the agent's running workflows complete, or terminate them:
+
+```python
+from dapr.ext.workflow import DaprWorkflowClient
+
+DaprWorkflowClient().terminate_workflow(instance_id)
+```
+
+The workflows the runner started have instance IDs that start with `pydantic-ai-`, unless you passed it a `workflow_id`.
+
+### What Changed in the Python API
+
+- **Installation.** The `pydantic_ai` extra no longer installs `agent-core` or Pydantic AI's OpenAI support. The runner needs `diagrid[pydantic_ai,agent-core]` and your model provider's Pydantic AI extra, as in [Running on Diagrid Catalyst](#running-on-diagrid-catalyst).
+- **`DaprWorkflowAgentRunner`.** The agent needs a `DaprWorkflowDurability` capability. `name` is now optional and defaults to the agent's name. `max_iterations` is gone, and Pydantic AI's own limit applies: 50 model requests a run. To set another limit, call the agent from a workflow of your own, with `agent.run(prompt, usage_limits=UsageLimits(request_limit=...))` in `run_durable`.
+- **Failed runs.** A run that fails, or that reaches the request limit, now fails its workflow. Before, the workflow completed with the status `error` or `max_iterations_reached`.
+- **`run_sync`.** It returns the agent's output as JSON, such as a string, or a dict for structured output. Before, it returned an `AgentWorkflowOutput`. It raises a `RuntimeError` when the workflow fails or is terminated.
+- **`run_async`.** Its `workflow_completed` event no longer has `iterations`.
+- **The workflow's output.** It's `{"final_response": ..., "status": "completed"}`, without `messages`, `iterations` and `error`.
+- **Removed from `diagrid.agent.pydantic_ai`:**
+  - `DaprMemoryStore`
+  - the models `AgentConfig`, `AgentWorkflowInput`, `AgentWorkflowOutput`, `CallLlmInput`, `CallLlmOutput`, `ExecuteToolInput`, `ExecuteToolOutput`, `Message`, `MessageRole`, `ToolCall`, `ToolDefinition` and `ToolResult`
+  - the workflow and its activities: `agent_workflow`, `call_llm_activity` and `execute_tool_activity`
+  - the tool registry: `register_tool`, `get_registered_tool` and `clear_tool_registry`
+  - the `models`, `state` and `workflow` modules that held them
+
+```python
+# Before
+agent = Agent("openai:gpt-4o-mini", tools=[get_weather])
+runner = DaprWorkflowAgentRunner(agent=agent, name="weather-agent", max_iterations=10)
+answer = runner.run_sync("Weather in Tokyo?", session_id="s1").final_response
+
+# After
+agent = Agent(
+    "openai:gpt-6.1-sol",
+    name="weather-agent",
+    tools=[get_weather],
+    capabilities=[DaprWorkflowDurability()],
+)
+runner = DaprWorkflowAgentRunner(agent)
+answer = runner.run_sync("Weather in Tokyo?", session_id="s1")
 ```
