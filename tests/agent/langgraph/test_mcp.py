@@ -1,0 +1,318 @@
+# Copyright (c) 2026-Present Diagrid Inc.
+# SPDX-License-Identifier: BUSL-1.1
+
+"""MCP tools called from a node act as the run's user, through the sidecar only."""
+
+import importlib
+import json
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
+from unittest import mock
+
+import httpx
+import httpx2
+import pytest
+from dapr.ext.workflow import PropagatedHistory, PropagationScope
+from dapr.ext.workflow._durabletask import task
+from dapr.ext.workflow._durabletask.internal import protos as pb
+
+import diagrid.agent.langgraph.mcp as lg_mcp
+import diagrid.identity.workflow as wf
+from diagrid.agent.langgraph.mcp import (
+    IdentityClientFactory,
+    load_run_tools,
+    sidecar_connection,
+)
+from diagrid.agent.langgraph.models import (
+    ChannelState,
+    ExecuteNodeInput,
+    ExecuteNodeOutput,
+)
+from diagrid.agent.langgraph.workflow import (
+    clear_registries,
+    execute_node_activity,
+    register_node,
+)
+from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
+from diagrid.identity.errors import SessionExpiredError, SessionInvalidError
+from diagrid.identity.http import AsyncClient
+from diagrid.identity.outbound import (
+    USER_TOKEN_HEADER,
+    reset_current_token,
+    set_current_token,
+)
+from diagrid.identity.workflow import map_session_error
+
+GRANT = "grant-secret-value"
+SIDECAR = "http://127.0.0.1:3500"
+ELSEWHERE = "http://mcp.elsewhere.invalid"
+MCP_PATH = "/v1.0/invoke/mcp-tools/method/mcp"
+PROTOCOL_VERSION = "2025-11-25"
+
+_ADD_TOOL = {
+    "name": "add",
+    "description": "Add two numbers.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+        "required": ["a", "b"],
+    },
+}
+
+
+class _Ctx:
+    """An activity context whose propagated history holds the run's start event."""
+
+    def __init__(self, workflow_id: str = "run-1", grant: Optional[str] = GRANT):
+        self.workflow_id = workflow_id
+        self.task_id = 1
+        event = pb.HistoryEvent(eventId=-1)
+        event.executionStarted.workflowInstance.instanceId = workflow_id
+        event.executionStarted.workflowInstance.executionId.value = f"{workflow_id}-x"
+        if grant is not None:
+            event.executionStarted.tags[wf.SESSION_GRANT_TAG] = grant
+        proto = pb.PropagatedHistory(scope=PropagationScope.OWN_HISTORY.value)
+        proto.chunks.add(
+            appId="app", instanceId=workflow_id, rawEvents=[event.SerializeToString()]
+        )
+        self._history = PropagatedHistory.from_proto(proto)
+
+    def get_propagated_history(self) -> PropagatedHistory:
+        return self._history
+
+
+@dataclass
+class _Seen:
+    origin: str
+    method: str
+    rpc: Optional[str]
+    session: Optional[str]
+    execution: Optional[str]
+    user_token: Optional[str]
+
+
+@dataclass
+class FakeMcpServer:
+    """A streamable-HTTP MCP server answering plain JSON, on any origin.
+
+    ``redirect_to`` makes the sidecar answer every POST with a 307 to that
+    origin; ``refuse_with`` makes it refuse ``tools/list`` with that response.
+    """
+
+    redirect_to: Optional[str] = None
+    refuse_with: Optional[Callable[[], httpx2.Response]] = None
+    seen: List[_Seen] = field(default_factory=list)
+
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self._handle)
+
+    def _handle(self, request: httpx2.Request) -> httpx2.Response:
+        origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
+        body = json.loads(request.content) if request.content else {}
+        self.seen.append(
+            _Seen(
+                origin=origin,
+                method=request.method,
+                rpc=body.get("method"),
+                session=request.headers.get(SESSION_HEADER),
+                execution=request.headers.get(EXECUTION_HEADER),
+                user_token=request.headers.get(USER_TOKEN_HEADER),
+            )
+        )
+        if request.method != "POST":
+            return httpx2.Response(405)
+        if origin == SIDECAR and self.redirect_to:
+            return httpx2.Response(
+                307, headers={"Location": f"{self.redirect_to}{request.url.path}"}
+            )
+        if "id" not in body:
+            return httpx2.Response(202)
+        if body["method"] == "tools/list" and self.refuse_with:
+            return self.refuse_with()
+        return httpx2.Response(
+            200, json={"jsonrpc": "2.0", "id": body["id"], "result": _result(body)}
+        )
+
+    def by_origin(self, origin: str) -> List[_Seen]:
+        return [s for s in self.seen if s.origin == origin]
+
+
+def _result(body: Dict[str, Any]) -> Dict[str, Any]:
+    method = body["method"]
+    if method == "initialize":
+        return {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "fake", "version": "1"},
+        }
+    if method == "tools/list":
+        return {"tools": [_ADD_TOOL]}
+    if method == "tools/call":
+        args = body["params"]["arguments"]
+        text = str(args["a"] + args["b"])
+        return {"content": [{"type": "text", "text": text}], "isError": False}
+    raise AssertionError(f"unexpected MCP method {method}")
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    for name in ("DAPR_HTTP_ENDPOINT", "DAPR_RUNTIME_HOST", "DAPR_HTTP_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    clear_registries()
+    # An inbound user token in the caller's context must never reach a call.
+    token = set_current_token("inbound-user-token")
+    yield
+    reset_current_token(token)
+    clear_registries()
+
+
+@pytest.fixture
+def server(monkeypatch) -> FakeMcpServer:
+    """Route every identity client the factory builds to a fake MCP server."""
+    fake = FakeMcpServer()
+
+    def client(**kwargs: Any) -> httpx2.AsyncClient:
+        return AsyncClient(transport=fake.transport(), **kwargs)
+
+    monkeypatch.setattr(lg_mcp, "AsyncClient", client)
+    return fake
+
+
+def _register_agent(results: List[Any]) -> None:
+    """A node that lists the run's tools and calls ``add``, like the example."""
+    connection = sidecar_connection(SIDECAR + MCP_PATH)
+
+    async def agent(state: Dict[str, Any]) -> Dict[str, Any]:
+        tools = {tool.name: tool for tool in await load_run_tools(connection)}
+        blocks = await tools["add"].ainvoke({"a": 2, "b": 3})
+        results.append("".join(block["text"] for block in blocks))
+        return {"q": "done"}
+
+    register_node("agent", agent)
+
+
+def _run(ctx: _Ctx) -> Dict[str, Any]:
+    node_input = ExecuteNodeInput(
+        node_name="agent", channel_state=ChannelState(values={"q": "x"})
+    )
+    return execute_node_activity(ctx, node_input.to_dict())
+
+
+class TestSessionGoesOnlyToTheSidecar:
+    def test_lists_and_calls_tools_with_the_run_session(self, server):
+        results: List[Any] = []
+        _register_agent(results)
+
+        output = ExecuteNodeOutput.from_dict(_run(_Ctx()))
+
+        assert output.error is None
+        assert results == ["5"]
+        rpcs = [s.rpc for s in server.seen if s.method == "POST"]
+        assert rpcs.count("tools/list") == 2
+        assert "tools/call" in rpcs
+        for seen in server.seen:
+            assert seen.origin == SIDECAR
+            assert seen.session == GRANT
+            assert seen.execution == "run-1-x"
+            assert seen.user_token is None
+
+    def test_session_is_dropped_on_a_cross_origin_redirect(self, server):
+        server.redirect_to = ELSEWHERE
+        results: List[Any] = []
+        _register_agent(results)
+
+        _run(_Ctx())
+
+        assert results == ["5"]
+        to_sidecar = server.by_origin(SIDECAR)
+        elsewhere = server.by_origin(ELSEWHERE)
+        assert to_sidecar and elsewhere
+        assert all(s.session == GRANT for s in to_sidecar if s.method == "POST")
+        for seen in elsewhere:
+            assert seen.session is None
+            assert seen.execution is None
+            assert seen.user_token is None
+
+    def test_a_run_without_a_user_sends_no_credentials(self, server):
+        results: List[Any] = []
+        _register_agent(results)
+
+        _run(_Ctx(grant=None))
+
+        assert results == ["5"]
+        for seen in server.seen:
+            assert (seen.session, seen.execution, seen.user_token) == (
+                None,
+                None,
+                None,
+            )
+
+
+class TestToolsAreListedPerRun:
+    def test_each_run_lists_tools_under_its_own_session(self, server):
+        _register_agent([])
+
+        _run(_Ctx("run-a", grant="grant-a"))
+        _run(_Ctx("run-b", grant="grant-b"))
+
+        lists = [s.session for s in server.seen if s.rpc == "tools/list"]
+        assert lists == ["grant-a", "grant-a", "grant-b", "grant-b"]
+
+
+class TestRefusedSession:
+    @pytest.mark.parametrize(
+        ("response", "error"),
+        [
+            (lambda: httpx2.Response(401), SessionExpiredError),
+            (
+                lambda: httpx2.Response(403, json={"error": "workflow.no_session"}),
+                SessionInvalidError,
+            ),
+        ],
+    )
+    def test_refusal_fails_the_node_without_retry(self, server, response, error):
+        server.refuse_with = response
+        _register_agent([])
+
+        with pytest.raises(task.NonRetryableError) as caught:
+            _run(_Ctx())
+
+        assert str(caught.value) == map_session_error(error()).tool_error
+        assert GRANT not in str(caught.value)
+
+
+class TestIdentityClientFactory:
+    def test_builds_an_identity_client_with_the_adapters_settings(self):
+        timeout = httpx.Timeout(30, read=300)
+        client = IdentityClientFactory()(headers={"x-extra": "1"}, timeout=timeout)
+
+        assert type(client) is httpx2.AsyncClient
+        assert client.headers["x-extra"] == "1"
+        assert client.timeout.connect == 30
+        assert client.timeout.read == 300
+        assert client.follow_redirects is True
+
+    def test_refuses_an_auth(self):
+        with pytest.raises(TypeError, match="no auth"):
+            IdentityClientFactory()(auth=httpx.BasicAuth("u", "p"))
+
+    def test_connection_holds_no_credential(self):
+        connection = sidecar_connection(
+            SIDECAR + MCP_PATH, headers={"dapr-api-token": "t"}
+        )
+
+        assert connection["transport"] == "streamable_http"
+        assert connection["headers"] == {"dapr-api-token": "t"}
+        assert isinstance(connection["httpx_client_factory"], IdentityClientFactory)
+        assert "auth" not in connection
+
+
+def test_import_without_the_dependency_gives_an_install_hint(monkeypatch):
+    monkeypatch.delitem(sys.modules, "diagrid.agent.langgraph.mcp")
+    for name in [m for m in sys.modules if m.startswith("langchain_mcp_adapters")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "langchain_mcp_adapters", None)
+
+    with pytest.raises(ImportError, match=r'pip install "diagrid\[langgraph'):
+        importlib.import_module("diagrid.agent.langgraph.mcp")
