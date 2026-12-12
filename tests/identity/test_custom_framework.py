@@ -47,7 +47,18 @@ GRANT = "grant-secret-value"
 EXECUTION = "exec-1"
 INBOUND_USER_TOKEN = "inbound-user-token"
 STARTUP_TIMEOUT_SECONDS = 10.0
+SHUTDOWN_TIMEOUT_SECONDS = 2
 CREDENTIALS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
+EXAMPLE_ENV = (
+    "DAPR_API_TOKEN",
+    "DAPR_HTTP_ENDPOINT",
+    "DAPR_HTTP_PORT",
+    "DAPR_RUNTIME_HOST",
+    "DOWNSTREAM_APP_ID",
+    "MCP_PATH",
+    "MCP_SERVER",
+    "MCP_TOOL",
+)
 
 
 def _load_example() -> ModuleType:
@@ -129,36 +140,42 @@ async def _respond(send: Any, status: int, body: bytes) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+@pytest.fixture(autouse=True)
+def example_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear the settings the example reads, so a developer's shell cannot leak in."""
+    for name in EXAMPLE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
 
 @pytest.fixture
 def http_sidecar(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHttpSidecar]:
     sidecar = FakeHttpSidecar()
-    port = _free_port()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = int(sock.getsockname()[1])
     config = uvicorn.Config(
-        _sidecar_app(sidecar), host="127.0.0.1", port=port, log_level="warning"
+        _sidecar_app(sidecar),
+        log_level="warning",
+        timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
     )
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
     thread.start()
     deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
     while not server.started:
         assert thread.is_alive() and time.monotonic() < deadline
         time.sleep(0.01)
     sidecar.url = f"http://127.0.0.1:{port}"
-    for name in ("DAPR_RUNTIME_HOST", "DAPR_HTTP_PORT", "DAPR_API_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar.url)
     monkeypatch.setenv("MCP_SERVER", MCP_SERVER)
     try:
         yield sidecar
     finally:
         server.should_exit = True
-        thread.join()
+        thread.join(timeout=STARTUP_TIMEOUT_SECONDS)
+        sock.close()
+        assert not thread.is_alive()
 
 
 @pytest.fixture(autouse=True)
