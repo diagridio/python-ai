@@ -136,6 +136,8 @@ async def call_mcp_tool(ctx: WorkflowActivityContext, call: Dict[str, Any]) -> s
                     result = await session.call_tool(
                         call["tool"], call.get("arguments") or {}
                     )
+    except WorkflowSessionError as refusal:
+        raise map_session_error(refusal).activity_failure from None
     except BaseExceptionGroup as group:
         # A refusal fails the activity without retry, even beside other errors.
         error = _first_session_error(group)

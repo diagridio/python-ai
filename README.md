@@ -343,10 +343,10 @@ with acting_as(get_token):
   In an ASGI app behind `OAuthMiddleware`, `acting_as_verified_caller(request, config)`
   from `diagrid.identity.asgi` opens the block for the verified caller.
 - For an MCP client, hand it the identity client, for example
-  `async with AsyncClient() as c: streamable_http_client(url, http_client=c)`, and address the server
-  through the sidecar at `<sidecar>/v1.0/diagrid/mcp/<server>/<path>`. On mcp 1.x a
-  type checker rejects that argument, which is annotated `httpx.AsyncClient`; it
-  works at runtime.
+  `async with AsyncClient() as c: streamable_http_client(url, http_client=c)`, and
+  address the server through the sidecar at
+  `<sidecar>/v1.0/diagrid/mcp/<server>/<path>`. On mcp 1.x a type checker rejects
+  that argument, which is annotated `httpx.AsyncClient`; it works at runtime.
 
 A tool call in a run started as the user carries the session and execution headers
 and no user token. A tool call in a run with no user carries no credential at all.
