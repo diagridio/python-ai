@@ -49,6 +49,7 @@ SIDECAR = "http://127.0.0.1:3500"
 ELSEWHERE = "http://mcp.elsewhere.invalid"
 MCP_PATH = "/v1.0/invoke/mcp-tools/method/mcp"
 PROTOCOL_VERSION = "2025-11-25"
+API_TOKEN_HEADER = "dapr-api-token"
 
 _ADD_TOOL = {
     "name": "add",
@@ -90,6 +91,7 @@ class _Seen:
     session: Optional[str]
     execution: Optional[str]
     user_token: Optional[str]
+    api_token: Optional[str]
 
 
 @dataclass
@@ -118,6 +120,7 @@ class FakeMcpServer:
                 session=request.headers.get(SESSION_HEADER),
                 execution=request.headers.get(EXECUTION_HEADER),
                 user_token=request.headers.get(USER_TOKEN_HEADER),
+                api_token=request.headers.get(API_TOKEN_HEADER),
             )
         )
         if request.method != "POST":
@@ -179,9 +182,11 @@ def server(monkeypatch) -> FakeMcpServer:
     return fake
 
 
-def _register_agent(results: List[Any]) -> None:
+def _register_agent(
+    results: List[Any], headers: Optional[Dict[str, str]] = None
+) -> None:
     """A node that lists the run's tools and calls ``add``, like the example."""
-    connection = sidecar_connection(SIDECAR + MCP_PATH)
+    connection = sidecar_connection(SIDECAR + MCP_PATH, headers=headers)
 
     async def agent(state: Dict[str, Any]) -> Dict[str, Any]:
         tools = {tool.name: tool for tool in await load_run_tools(connection)}
@@ -233,6 +238,20 @@ class TestSessionGoesOnlyToTheSidecar:
             assert seen.session is None
             assert seen.execution is None
             assert seen.user_token is None
+
+    def test_extra_headers_are_dropped_on_a_cross_origin_redirect(self, server):
+        server.redirect_to = ELSEWHERE
+        results: List[Any] = []
+        _register_agent(results, headers={API_TOKEN_HEADER: "api-secret"})
+
+        _run(_Ctx())
+
+        assert results == ["5"]
+        to_sidecar = server.by_origin(SIDECAR)
+        elsewhere = server.by_origin(ELSEWHERE)
+        assert to_sidecar and elsewhere
+        assert all(s.api_token == "api-secret" for s in to_sidecar)
+        assert all(s.api_token is None for s in elsewhere)
 
     def test_a_run_without_a_user_sends_no_credentials(self, server):
         results: List[Any] = []
