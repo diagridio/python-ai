@@ -21,9 +21,7 @@ from types import ModuleType
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
-import uvicorn
 from dapr.ext.workflow._durabletask.task import NonRetryableError
-from mcp.server.fastmcp import FastMCP
 
 from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
 from diagrid.identity.auth import workflow_session_headers
@@ -38,6 +36,11 @@ from diagrid.identity.workflow import SESSION_PROPAGATION, workflow_session
 from tests.identity.fake_sidecar import START, FakeSidecar
 from tests.identity.test_start import FRESH
 from tests.identity.test_workflow import _Ctx, _started
+
+# Neither is in the ``identity`` extra; skip rather than break collection of
+# the rest of ``tests/identity`` when only that extra is installed.
+uvicorn = pytest.importorskip("uvicorn", reason="uvicorn not installed")
+FastMCP = pytest.importorskip("mcp.server.fastmcp", reason="mcp not installed").FastMCP
 
 EXAMPLE = Path(__file__).parents[2] / "examples" / "identity" / "custom_framework.py"
 MCP_SERVER = "identity-tools"
