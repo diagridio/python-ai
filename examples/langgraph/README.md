@@ -61,7 +61,7 @@ dapr run --app-id mcp-tools --app-port 8000 -- python3 mcp_server.py
 dapr run --app-id langgraph-mcp --resources-path ./resources -- python3 mcp_agent.py
 ```
 
-The agent reaches the server through its own sidecar, at `<sidecar>/v1.0/invoke/mcp-tools/method/mcp`. Set `MCP_APP_ID` if the server has another app ID, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session goes nowhere else. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
+The agent reaches the server through its own sidecar, at `<sidecar>/v1.0/invoke/mcp-tools/method/mcp`. Set `MCP_APP_ID` if the server has another app ID, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session and `dapr-api-token` go nowhere else. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
 
 How it works:
 

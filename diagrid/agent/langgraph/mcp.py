@@ -42,7 +42,11 @@ try:
     from langchain_mcp_adapters.sessions import StreamableHttpConnection
     from langchain_mcp_adapters.tools import load_mcp_tools
 
-    from diagrid.identity.auth import DiagridIdentityAuth, _is_original_origin
+    from diagrid.identity.auth import (
+        DiagridIdentityAuth,
+        _is_original_origin,
+        _is_sidecar,
+    )
     from diagrid.identity.http import AsyncClient
 except ImportError as exc:
     raise ImportError(_INSTALL_HINT) from exc
@@ -60,11 +64,13 @@ class IdentityClientFactory:
     langchain-mcp-adapters calls it once per MCP session.  Each client reads
     the run's session at send time, so one factory serves every run.  Refuses
     an ``auth``: one would replace the identity on every request.  The
-    connection's extra ``headers``, such as ``dapr-api-token``, are dropped
-    on a redirect off the origin first called, like the session.
+    connection's extra ``headers``, such as ``dapr-api-token``, follow the
+    same rule as the session: they go only to the sidecar, and are dropped on
+    a redirect off the origin first called.
     """
 
     def __init__(self, sidecar_url: Optional[str] = None) -> None:
+        self._sidecar_url = sidecar_url
         self._auth = DiagridIdentityAuth(sidecar_url=sidecar_url)
 
     def __call__(
@@ -78,7 +84,11 @@ class IdentityClientFactory:
                 "an MCP connection to the sidecar takes no auth; the identity "
                 "client chooses the credentials"
             )
-        hooks = {"request": [_drop_off_origin(headers)]} if headers else None
+        hooks = (
+            {"request": [_drop_off_sidecar(headers, self._sidecar_url)]}
+            if headers
+            else None
+        )
         return AsyncClient(
             auth=self._auth,
             headers=headers,
@@ -91,16 +101,20 @@ class IdentityClientFactory:
         )
 
 
-def _drop_off_origin(headers: Dict[str, str]) -> Callable[[httpx2.Request], Any]:
-    """A request hook removing *headers* from any hop off the original origin.
+def _drop_off_sidecar(
+    headers: Dict[str, str], sidecar_url: Optional[str]
+) -> Callable[[httpx2.Request], Any]:
+    """A request hook removing *headers* from any request not to the sidecar.
 
+    Keeps them only on the original origin, and only when that is the sidecar.
     httpx2 strips only ``Authorization`` on a cross-origin redirect, so a
-    ``dapr-api-token`` would otherwise follow the redirect to another host.
+    ``dapr-api-token`` would otherwise follow the redirect to another host, and
+    a connection pointed straight at an MCP server would send it there.
     """
     names = tuple(headers)
 
     async def hook(request: httpx2.Request) -> None:
-        if not _is_original_origin(request):
+        if not (_is_original_origin(request) and _is_sidecar(request.url, sidecar_url)):
             for name in names:
                 request.headers.pop(name, None)
 
@@ -137,7 +151,8 @@ def sidecar_connection(
         url: The MCP endpoint, on the app's own sidecar.
         sidecar_url: The sidecar, when it is not the one the Dapr environment
             names.  The session goes to this origin only.
-        headers: Extra headers for every request, such as ``dapr-api-token``.
+        headers: Extra headers for every request to the sidecar, such as
+            ``dapr-api-token``.  Requests anywhere else go without them.
 
     The connection holds no credential, so a module-level one is safe to share.
     """
