@@ -99,10 +99,12 @@ class FakeMcpServer:
     """A streamable-HTTP MCP server answering plain JSON, on any origin.
 
     ``redirect_to`` makes the sidecar answer every POST with a 307 to that
-    origin; ``refuse_with`` makes it refuse ``tools/list`` with that response.
+    origin; ``refuse_with`` makes it refuse ``tools/list`` with that response;
+    ``sse`` makes it answer requests as a one-event SSE stream instead.
     """
 
     redirect_to: Optional[str] = None
+    sse: bool = False
     refuse_with: Optional[Callable[[], httpx2.Response]] = None
     seen: List[_Seen] = field(default_factory=list)
 
@@ -133,9 +135,14 @@ class FakeMcpServer:
             return httpx2.Response(202)
         if body["method"] == "tools/list" and self.refuse_with:
             return self.refuse_with()
-        return httpx2.Response(
-            200, json={"jsonrpc": "2.0", "id": body["id"], "result": _result(body)}
-        )
+        answer = {"jsonrpc": "2.0", "id": body["id"], "result": _result(body)}
+        if self.sse:
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=f"event: message\ndata: {json.dumps(answer)}\n\n",
+            )
+        return httpx2.Response(200, json=answer)
 
     def by_origin(self, origin: str) -> List[_Seen]:
         return [s for s in self.seen if s.origin == origin]
@@ -221,6 +228,17 @@ class TestSessionGoesOnlyToTheSidecar:
             assert seen.session == GRANT
             assert seen.execution == "run-1-x"
             assert seen.user_token is None
+
+    def test_lists_and_calls_tools_over_an_sse_response(self, server):
+        server.sse = True
+        results: List[Any] = []
+        _register_agent(results)
+
+        output = ExecuteNodeOutput.from_dict(_run(_Ctx()))
+
+        assert output.error is None
+        assert results == ["5"]
+        assert all(s.session == GRANT for s in server.seen)
 
     def test_session_is_dropped_on_a_cross_origin_redirect(self, server):
         server.redirect_to = ELSEWHERE
