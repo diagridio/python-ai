@@ -99,13 +99,14 @@ class FakeMcpServer:
     """A streamable-HTTP MCP server answering plain JSON, on any origin.
 
     ``redirect_to`` makes the sidecar answer every POST with a 307 to that
-    origin; ``refuse_with`` makes it refuse ``tools/list`` with that response;
+    origin; ``refuse_with`` makes it refuse ``refuse_on`` with that response;
     ``sse`` makes it answer requests as a one-event SSE stream instead.
     """
 
     redirect_to: Optional[str] = None
     sse: bool = False
     refuse_with: Optional[Callable[[], httpx2.Response]] = None
+    refuse_on: str = "tools/list"
     seen: List[_Seen] = field(default_factory=list)
 
     def transport(self) -> httpx2.MockTransport:
@@ -133,7 +134,7 @@ class FakeMcpServer:
             )
         if "id" not in body:
             return httpx2.Response(202)
-        if body["method"] == "tools/list" and self.refuse_with:
+        if body["method"] == self.refuse_on and self.refuse_with:
             return self.refuse_with()
         answer = {"jsonrpc": "2.0", "id": body["id"], "result": _result(body)}
         if self.sse:
@@ -298,6 +299,7 @@ class TestToolsAreListedPerRun:
 
 
 class TestRefusedSession:
+    @pytest.mark.parametrize("rpc", ["tools/list", "tools/call"])
     @pytest.mark.parametrize(
         ("response", "error"),
         [
@@ -308,8 +310,11 @@ class TestRefusedSession:
             ),
         ],
     )
-    def test_refusal_fails_the_node_without_retry(self, server, response, error):
+    def test_refusal_fails_the_node_without_retry(
+        self, server, response, error, rpc
+    ):
         server.refuse_with = response
+        server.refuse_on = rpc
         _register_agent([])
 
         with pytest.raises(task.NonRetryableError) as caught:
@@ -317,6 +322,7 @@ class TestRefusedSession:
 
         assert str(caught.value) == map_session_error(error()).tool_error
         assert GRANT not in str(caught.value)
+        assert [s.rpc for s in server.seen].count(rpc) == 1
 
 
 class TestIdentityClientFactory:
@@ -345,11 +351,12 @@ class TestIdentityClientFactory:
         assert "auth" not in connection
 
 
-def test_import_without_the_dependency_gives_an_install_hint(monkeypatch):
+@pytest.mark.parametrize("missing", ["langchain_mcp_adapters", "httpx2"])
+def test_import_without_the_dependency_gives_an_install_hint(monkeypatch, missing):
     monkeypatch.delitem(sys.modules, "diagrid.agent.langgraph.mcp")
-    for name in [m for m in sys.modules if m.startswith("langchain_mcp_adapters")]:
+    for name in [m for m in sys.modules if m.startswith(f"{missing}.")]:
         monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setitem(sys.modules, "langchain_mcp_adapters", None)
+    monkeypatch.setitem(sys.modules, missing, None)
 
     with pytest.raises(ImportError, match=r'pip install "diagrid\[langgraph'):
         importlib.import_module("diagrid.agent.langgraph.mcp")
