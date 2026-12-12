@@ -10,15 +10,17 @@ Give it to the workflow client through the SDK's public hook::
 
     client = DaprWorkflowClient(interceptors=start_interceptors())
 
-The runners in ``diagrid.agent`` already do.  Inside an open
-:func:`diagrid.identity.acting_as` block, ``StartInstance`` carries the
-user's token as ``x-diagrid-user-token`` metadata.  Every other call goes out
-unchanged, so the token is sent nowhere else.
+The runners in ``diagrid.agent`` already do, through :func:`workflow_client`.
+Inside an open :func:`diagrid.identity.acting_as` block, ``StartInstance``
+carries the user's token as ``x-diagrid-user-token`` metadata.  Every other
+call goes out unchanged, so the token is sent nowhere else.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Tuple, Union
+import functools
+import inspect
+from typing import Any, Callable, List, Optional, Tuple, Union, cast
 
 import grpc
 
@@ -31,6 +33,7 @@ __all__ = [
     "USER_TOKEN_METADATA",
     "UserTokenStartInterceptor",
     "start_interceptors",
+    "workflow_client",
 ]
 
 # gRPC metadata keys must be lower case.
@@ -114,6 +117,72 @@ def start_interceptors(
 ) -> List[grpc.UnaryUnaryClientInterceptor]:
     """The interceptors to pass as ``DaprWorkflowClient(interceptors=...)``."""
     return [UserTokenStartInterceptor(require_user=require_user)]
+
+
+_NO_INTERCEPTORS = (
+    "the installed dapr's DaprWorkflowClient does not accept interceptors=, "
+    "so runs cannot start as the user; upgrade dapr to a release whose "
+    "workflow client takes interceptors"
+)
+
+
+def workflow_client(
+    client_cls: Optional[Callable[..., Any]] = None,
+    *,
+    require_user: bool = False,
+    **kwargs: Any,
+) -> Any:
+    """Build a workflow client that starts runs as the user.
+
+    Passes :func:`start_interceptors` when *client_cls* (by default dapr's
+    ``DaprWorkflowClient``) accepts ``interceptors=``.  An older dapr does
+    not, and its client still works for runs that start with no user; a
+    start inside :func:`~diagrid.identity.acting_as` then raises instead of
+    going out without the user.
+
+    Raises:
+        RuntimeError: *require_user* is set and the client cannot take the
+            interceptor.
+    """
+    if client_cls is None:
+        from dapr.ext.workflow import DaprWorkflowClient
+
+        # Typed loosely: a released dapr's stub has no interceptors= yet.
+        client_cls = cast(Callable[..., Any], DaprWorkflowClient)
+    if _accepts_interceptors(client_cls):
+        return client_cls(
+            interceptors=start_interceptors(require_user=require_user), **kwargs
+        )
+    if require_user:
+        raise RuntimeError(f"require_user is set, but {_NO_INTERCEPTORS}")
+    client = client_cls(**kwargs)
+    _refuse_user_starts(client)
+    return client
+
+
+def _accepts_interceptors(client_cls: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(client_cls).parameters
+    except (TypeError, ValueError):
+        return True
+    return "interceptors" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
+
+def _refuse_user_starts(client: Any) -> None:
+    """Make *client* refuse a start inside ``acting_as`` it cannot send."""
+    schedule = client.schedule_new_workflow
+
+    @functools.wraps(schedule)
+    def schedule_new_workflow(*args: Any, **kwargs: Any) -> Any:
+        if _open_acting_as() is not None:
+            raise RuntimeError(
+                f"this run was started inside acting_as(...), but {_NO_INTERCEPTORS}"
+            )
+        return schedule(*args, **kwargs)
+
+    client.schedule_new_workflow = schedule_new_workflow
 
 
 def _is_start(method: Any) -> bool:

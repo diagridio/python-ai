@@ -22,7 +22,7 @@ from diagrid.agent.core.metadata.mixins import AgentRegistryMixin
 from diagrid.agent.core.observability import resolve_observability_config
 from diagrid.agent.core.workflow.naming import build_workflow_name
 from diagrid.identity.errors import UserTokenErrorCodes, UserTokenRejectedError
-from diagrid.identity.start import start_interceptors
+from diagrid.identity.start import workflow_client
 
 # ``diagrid-core`` ships the reporter. This distribution only pins
 # ``diagrid-core>=0.1.0`` (through ``diagrid-cli``), so an application holding
@@ -235,13 +235,17 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         if self._started:
             return
 
-        if self._worker:
-            self._workflow_runtime.start()
-        self._workflow_client = DaprWorkflowClient(
+        # Built first: it refuses require_user on a dapr without interceptors,
+        # and that must not leave the runtime running.
+        client = workflow_client(
+            DaprWorkflowClient,
+            require_user=self._require_user,
             host=self._host,
             port=self._port,
-            interceptors=start_interceptors(require_user=self._require_user),
         )
+        if self._worker:
+            self._workflow_runtime.start()
+        self._workflow_client = client
         self._started = True
         logger.info(
             "Dapr Workflow %s started",

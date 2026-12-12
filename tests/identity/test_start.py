@@ -21,6 +21,7 @@ from diagrid.identity.start import (
     REQUIRE_SESSION_METADATA,
     USER_TOKEN_METADATA,
     start_interceptors,
+    workflow_client,
 )
 from tests.identity.fake_sidecar import (
     GET,
@@ -248,3 +249,46 @@ class TestThreadHops:
             thread.join()
         sent = sorted(md[USER_TOKEN_METADATA] for md in sidecar.metadata_of(START))
         assert sent == sorted(tokens)
+
+
+class _ClientWithoutInterceptors:
+    """A workflow client as in a dapr release without ``interceptors=``."""
+
+    def __init__(self, host: Any = None, port: Any = None) -> None:
+        self.host = host
+        self.port = port
+        self.started: List[str] = []
+
+    def schedule_new_workflow(self, workflow: str, **kwargs: Any) -> str:
+        self.started.append(workflow)
+        return "instance"
+
+
+class TestWorkflowClient:
+    def test_passes_the_interceptor_when_the_client_takes_it(
+        self, fake_sidecar: Sidecar
+    ) -> None:
+        sidecar, port = fake_sidecar
+        client = workflow_client(host="127.0.0.1", port=port, require_user=True)
+        with acting_as(FRESH):
+            start(client)
+        [start_md] = sidecar.metadata_of(START)
+        assert start_md[USER_TOKEN_METADATA] == FRESH
+        assert start_md[REQUIRE_SESSION_METADATA] == "true"
+
+    def test_older_client_starts_runs_with_no_user(self) -> None:
+        client = workflow_client(_ClientWithoutInterceptors, host="h", port="1")
+        assert (client.host, client.port) == ("h", "1")
+        assert client.schedule_new_workflow(WORKFLOW) == "instance"
+        assert client.started == [WORKFLOW]
+
+    def test_older_client_refuses_a_start_inside_acting_as(self) -> None:
+        client = workflow_client(_ClientWithoutInterceptors)
+        with acting_as(FRESH):
+            with pytest.raises(RuntimeError, match="interceptors"):
+                client.schedule_new_workflow(WORKFLOW)
+        assert client.started == []
+
+    def test_older_client_refuses_require_user(self) -> None:
+        with pytest.raises(RuntimeError, match="require_user"):
+            workflow_client(_ClientWithoutInterceptors, require_user=True)
