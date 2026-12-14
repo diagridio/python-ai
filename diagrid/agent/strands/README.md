@@ -78,7 +78,8 @@ durable = DurableAgent(agent, name="triage")
 ```
 
 Each MCP tool call then runs on a fresh client to that tool's own server and
-acts as the run's user. Needs `pip install "diagrid[strands,identity]"`.
+acts as the run's user. Listing the tools happens when the agent is built, so
+it carries no run's user. Needs `pip install "diagrid[strands,identity]"`.
 
 For a server that is not behind the sidecar, pass
 `mcp_client_factory=(DiagridIdentityAuth) -> MCPClient` instead. It builds the

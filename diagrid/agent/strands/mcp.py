@@ -24,6 +24,7 @@ not followed.  Needs the ``identity`` extra:
 from __future__ import annotations
 
 import os
+import re
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Optional
 
@@ -39,6 +40,9 @@ DEFAULT_MCP_PATH = "/mcp"
 MCP_ROUTE = "/v1.0/diagrid/mcp"
 API_TOKEN_ENV = "DAPR_API_TOKEN"
 API_TOKEN_HEADER = "dapr-api-token"
+# One plain path segment: no dot segments, query, fragment or escapes, so a
+# name or path cannot steer the call to another sidecar route.
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]*")
 
 __all__ = ["DEFAULT_MCP_PATH", "SidecarMCPClient", "mcp_client"]
 
@@ -69,17 +73,21 @@ class SidecarMCPClient(MCPClient):
                 ``startup_timeout`` or ``prefix``.
 
         Raises:
-            ValueError: *server* is empty or holds a ``/``.
+            ValueError: *server* is not one plain path segment, or *path*
+                holds a dot segment, query, fragment or escape.
             ImportError: ``diagrid[identity]`` is not installed.
         """
-        if not server or "/" in server:
+        if not _SEGMENT.fullmatch(server):
             raise ValueError(f"MCP server name must be one path segment: {server!r}")
+        segments = path.strip("/").split("/")
+        if not all(_SEGMENT.fullmatch(segment) for segment in segments):
+            raise ValueError(f"MCP path must be plain path segments: {path!r}")
         _require_identity_extra("mcp_client")
         from diagrid.identity.auth import DiagridIdentityAuth, _default_sidecar_url
 
         base = (sidecar_url or _default_sidecar_url()).rstrip("/")
         self.server = server
-        self.url = f"{base}{MCP_ROUTE}/{server}/{path.lstrip('/')}"
+        self.url = f"{base}{MCP_ROUTE}/{server}/{'/'.join(segments)}"
         self._sidecar_url = sidecar_url
         self._client_kwargs = client_kwargs
         unbound = DiagridIdentityAuth(sidecar_url=sidecar_url)
@@ -111,7 +119,10 @@ class SidecarMCPClient(MCPClient):
 
             from diagrid.identity.http import AsyncClient
 
-            async with AsyncClient(auth=auth, headers=headers) as http:
+            # Never follow a redirect: the API token header is not origin-gated.
+            async with AsyncClient(
+                auth=auth, headers=headers, follow_redirects=False
+            ) as http:
                 # mcp 1.x annotates http_client as httpx.AsyncClient; 2.x uses httpx2.
                 async with streamable_http_client(
                     url,
@@ -144,7 +155,8 @@ def mcp_client(
         **client_kwargs: Passed to ``MCPClient``, such as ``startup_timeout``.
 
     Raises:
-        ValueError: *name* is empty or holds a ``/``.
+        ValueError: *name* is not one plain path segment, or *path* holds
+            a dot segment, query, fragment or escape.
         ImportError: ``diagrid[identity]`` is not installed.
     """
     return SidecarMCPClient(name, path=path, sidecar_url=sidecar_url, **client_kwargs)

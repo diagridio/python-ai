@@ -39,6 +39,7 @@ API_TOKEN_HEADER = "dapr-api-token"
 SERVER_HEADER = "x-test-server"
 MCP_ROUTE = "/v1.0/diagrid/mcp/"
 DIRECT = "direct"  # a server the app reaches without the sidecar's MCP route
+MOVED = "moved"  # a server whose route answers with a redirect off it
 USER_TOKEN = "user-token-must-not-leave"
 STARTUP_SECONDS = 10
 
@@ -81,6 +82,16 @@ def sidecar() -> Iterator[dict[str, Any]]:
                     headers.get(API_TOKEN_HEADER),
                 )
             )
+            if name == MOVED:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 307,
+                        "headers": [(b"location", b"/elsewhere")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b""})
+                return
             extra = (SERVER_HEADER.encode(), name.encode())
             scope = {**scope, "headers": [*scope["headers"], extra]}
         await inner(scope, receive, send)
@@ -240,10 +251,30 @@ def test_the_url_is_the_sidecar_mcp_route(monkeypatch, endpoint, kwargs, url):
     assert client.server == "gh" and client.url == url
 
 
-@pytest.mark.parametrize("name", ["", "a/b"])
+@pytest.mark.parametrize(
+    "name", ["", "a/b", ".", "..", "a?x", "a#b", "%2e%2e", "a\\b", "a b"]
+)
 def test_a_server_name_must_be_one_path_segment(name):
     with pytest.raises(ValueError, match="server name"):
         mcp_client(name)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", "/", "/../../v1.0/state/s/k", "/mcp/..", "/./mcp", "/mcp?x=1", "/a//b"],
+)
+def test_a_path_cannot_leave_the_server_route(path):
+    with pytest.raises(ValueError, match="MCP path"):
+        mcp_client("gh", path=path)
+
+
+def test_a_redirect_is_not_followed(seen, monkeypatch):
+    monkeypatch.setenv("DAPR_API_TOKEN", "api-token")
+
+    with pytest.raises(Exception):
+        _listed(mcp_client(MOVED, startup_timeout=STARTUP_SECONDS))
+
+    assert seen and all(name == MOVED for name, *_ in seen)
 
 
 def test_the_helper_needs_the_identity_extra():
