@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.status import HTTP_401_UNAUTHORIZED
+from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_502_BAD_GATEWAY
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.tools.mcp import MCPClient
@@ -74,6 +74,9 @@ def ask(request: Request) -> JSONResponse:
             return JSONResponse({"result": durable(task)})
     except UserTokenRejectedError as error:
         return JSONResponse({"error": error.code}, status_code=HTTP_401_UNAUTHORIZED)
+    except (TimeoutError, RuntimeError) as error:
+        # The run timed out or its workflow failed.
+        return JSONResponse({"error": str(error)}, status_code=HTTP_502_BAD_GATEWAY)
 
 
 app = Starlette(routes=[Route("/ask", ask)])
