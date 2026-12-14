@@ -17,6 +17,8 @@ from typing import Any, Callable, Generator, TypeVar
 from strands import Agent
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
+from diagrid.agent.strands.session import SESSION_PROPAGATION, warn_shared_mcp_tools
+from diagrid.identity.workflow import workflow_session
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +118,12 @@ class DaprAgentWorkflow:
                 if _span:
                     _span.set_attribute("agent.task", task[:500])
                 try:
-                    result = asyncio.run(agent.invoke_async(task))
+                    # Tools run here as the run's user, MCP ones on shared clients.
+                    with workflow_session(ctx) as session:
+                        warn_shared_mcp_tools(
+                            agent.tool_registry.registry.values(), session
+                        )
+                        result = asyncio.run(agent.invoke_async(task))
                 finally:
                     if _span:
                         _span.end()
@@ -173,7 +180,11 @@ class DaprAgentWorkflow:
             )
 
             # Call the agent activity and yield to wait for completion
-            result = yield ctx.call_activity(run_agent_activity, input=input_data)
+            result = yield ctx.call_activity(
+                run_agent_activity,
+                input=input_data,
+                propagation=SESSION_PROPAGATION,
+            )
 
             print(
                 f"[WORKFLOW] Activity completed with result: {str(result)[:200]}",
