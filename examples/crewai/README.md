@@ -58,11 +58,10 @@ On the second run you should see `TEST PASSED: Crash recovery worked!` confirmin
 uv sync --all-packages --extra crewai --extra identity
 ```
 
-1. Serve and register the server as in the LangGraph example's [MCP Tools Example](../langgraph/README.md#mcp-tools-example), then let this agent call its tools. If you have not registered it yet, also require a user on every call, so the sidecar refuses a call that carries none:
+1. Serve, register and require a user on the server as in step 1 of the LangGraph example's [MCP Tools Example](../langgraph/README.md#mcp-tools-example), then let this agent call its tools too:
 
    ```bash
    diagrid mcpserver access grant langgraph-tools --project <project> --caller crewai-mcp-agent --allow-tools add,shout,whoami
-   diagrid mcpserver access user-identity require langgraph-tools --project <project>
    ```
 
    The agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`. Set `MCP_SERVER_NAME` if you registered the server under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: session headers go nowhere else.
