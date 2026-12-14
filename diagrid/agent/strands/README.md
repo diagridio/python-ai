@@ -81,6 +81,10 @@ Each MCP tool call then runs on a fresh client to that tool's own server and
 acts as the run's user. Listing the tools happens when the agent is built, so
 it carries no run's user. Needs `pip install "diagrid[strands,identity]"`.
 
+This applies only when the agent runs through `DurableAgent`. Under the
+whole-agent workflow (`DaprAgentWorkflow`), `mcp_client` tools run on their
+shared client and do not act as the run's user.
+
 For a server that is not behind the sidecar, pass
 `mcp_client_factory=(DiagridIdentityAuth) -> MCPClient` instead. It builds the
 client for every MCP tool not listed by `mcp_client`.
