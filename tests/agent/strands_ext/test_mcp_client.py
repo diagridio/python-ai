@@ -266,7 +266,17 @@ def test_a_server_name_must_be_one_path_segment(name):
 
 @pytest.mark.parametrize(
     "path",
-    ["", "/", "/../../v1.0/state/s/k", "/mcp/..", "/./mcp", "/mcp?x=1", "/a//b"],
+    [
+        "",
+        "/",
+        "//",
+        "/../../v1.0/state/s/k",
+        "/mcp/..",
+        "/mcp/../",
+        "/./mcp",
+        "/mcp?x=1",
+        "/a//b",
+    ],
 )
 def test_a_path_cannot_leave_the_server_route(path):
     with pytest.raises(ValueError, match="MCP path"):
