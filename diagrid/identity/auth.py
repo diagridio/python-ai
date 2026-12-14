@@ -137,18 +137,33 @@ def _drop_off_sidecar(
     called.  Those in *sidecar_only*, all of *headers* when it is ``None``,
     are also removed from any request not to the sidecar.  httpx2 strips only
     ``Authorization`` on a cross-origin redirect, so a ``dapr-api-token``
-    would otherwise follow a redirect to another host.
+    would otherwise follow a redirect to another host.  Withholding a
+    *sidecar_only* header from the origin first called logs a warning once,
+    since otherwise the only sign is the server's 401.
     """
     names = tuple(headers)
     sidecar_names = {
         name.lower() for name in (names if sidecar_only is None else sidecar_only)
     }
+    sidecar_hint = (
+        f"set to {sidecar_url}"
+        if sidecar_url
+        else "found from DAPR_HTTP_ENDPOINT or DAPR_RUNTIME_HOST:DAPR_HTTP_PORT"
+    )
 
     async def hook(request: httpx2.Request) -> None:
         on_origin = _is_original_origin(request)
         on_sidecar = on_origin and _is_sidecar(request.url, sidecar_url)
         for name in names:
-            if not on_origin or (name.lower() in sidecar_names and not on_sidecar):
+            if on_origin and name.lower() in sidecar_names and not on_sidecar:
+                if request.headers.pop(name, None) is not None:
+                    _warn_once(
+                        "%s withheld from %s: it goes only to the sidecar, %s",
+                        name,
+                        _format_origin(request.url.origin),
+                        sidecar_hint,
+                    )
+            elif not on_origin:
                 request.headers.pop(name, None)
 
     return hook
