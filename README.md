@@ -321,6 +321,26 @@ raises `SessionConfigurationError` for an `MCPClient` with
 on every HTTP request a tool call makes (MCP servers over HTTP, `DaprHTTPClient`, and
 any tool that reads `get_tool_call_headers()`), so reach each one through the sidecar.
 
+Start the run on the user's behalf through an `AgentRunner` whose workflow client
+carries the start interceptor, inside `acting_as`:
+
+```python
+from dapr_agents import AgentRunner
+
+from diagrid.identity import acting_as
+from diagrid.identity.start import workflow_client
+
+runner = AgentRunner(wf_client=workflow_client())
+with acting_as(user_token):
+    await runner.run(agent, {"task": "..."})
+```
+
+The runner's client makes the start, so `StartInstance` carries the user's token and
+none of the runner's other calls do. The agent's own workflow client, which schedules
+workflow-backed tool runs and answers approvals, needs no interceptor: it never
+starts the user's run. [`examples/durable_agent_identity`](examples/durable_agent_identity)
+wires the whole thing.
+
 A refused session is not mapped to a non-retryable failure here: `DurableAgent`
 runs the tool call itself, and dapr-agents 1.2.0 offers no hook to map its errors.
 Over streamable HTTP, a refusal surfaces from `run_tool` as an `asyncio.CancelledError`
