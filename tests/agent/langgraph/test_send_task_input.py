@@ -28,7 +28,14 @@ class _RecordingCtx(_IdCtx):
         super().__init__(runner, workflow_id)
         self.node_inputs: List[Dict[str, Any]] = []
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         self.node_inputs.append(input)
         return super().call_activity(activity, input=input, retry_policy=retry_policy)
 

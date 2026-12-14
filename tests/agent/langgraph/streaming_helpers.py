@@ -87,6 +87,9 @@ class _Ctx:
         self.orchestration_id = workflow_id  # what dapr's activity context reads
         self.task_id = task_id
 
+    def get_propagated_history(self):
+        return None
+
 
 class _IdCtx(_InlineWorkflowContext):
     """Inline context whose activities see a chosen workflow id."""
@@ -95,7 +98,14 @@ class _IdCtx(_InlineWorkflowContext):
         super().__init__(runner)
         self._workflow_id = workflow_id
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         activity_name = activity if isinstance(activity, str) else activity.__name__
         self.scheduled.append(activity_name)
         fn = (

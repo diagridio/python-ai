@@ -33,7 +33,14 @@ class _RecordingCtx(_InlineWorkflowContext):
         super().__init__(runner)
         self.recorded: Recorded = []
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         result = super().call_activity(activity, input=input, retry_policy=retry_policy)
         self.recorded.append((json.loads(json.dumps(input)), result))
         return result
@@ -49,7 +56,14 @@ class _ReplayCtx(_InlineWorkflowContext):
         self._recorded = list(recorded)
         self.mismatches: List[Tuple[Any, Any]] = []
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         want_input, result = self._recorded.pop(0)
         got = json.loads(json.dumps(input))
         if got != want_input:

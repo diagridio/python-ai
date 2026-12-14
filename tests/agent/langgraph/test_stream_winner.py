@@ -55,7 +55,14 @@ def _graph() -> Any:
 class _RedeliverCtx(StatusCtx):
     """Runs ``flaky``'s activity twice and hands the workflow the second result."""
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         out = super().call_activity(activity, input=input, retry_policy=retry_policy)
         if isinstance(input, dict) and input.get("node_name") == "flaky":
             out = super().call_activity(

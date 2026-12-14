@@ -29,7 +29,14 @@ class _GuardedCtx(_InlineWorkflowContext):
 
     instance_id = "wf-replay"
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
         _in_activity.on = True
         try:
             return super().call_activity(activity, input=input)
