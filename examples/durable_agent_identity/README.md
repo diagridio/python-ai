@@ -72,12 +72,11 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
   -- python3 durable_agent.py
 ```
 
-The run should print the tool's answer for that user. Run it again without
-`USER_TOKEN` and the tool call should be refused.
+Once the run starts, it should print the tool's answer for that user, and without
+`USER_TOKEN` the tool call should be refused.
 
-The agent connects and lists its tools once, at startup, before any run and with
-no user. If the server refuses that listing, `connect_streamable_http` raises and
-the example exits before it starts a run. The sidecar refuses every request
-without a user to a server with `requireUser: true`, the listing included, so
-against such a server this run stops at startup until the listing is let through
-without a user.
+The agent lists its tools once, at startup, before any run and with no user. The
+sidecar refuses every request without a user to a server with `requireUser: true`,
+that listing included, and `connect_streamable_http` then raises, so the example
+exits before it starts a run. Against such a server the run gets past startup only
+once the listing is let through without a user.
