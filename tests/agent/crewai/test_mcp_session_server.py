@@ -25,7 +25,7 @@ from diagrid.agent.crewai.workflow import (
     get_registered_tool,
     register_tool,
 )
-from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
+from diagrid.identity.auth import API_TOKEN_HEADER, EXECUTION_HEADER, SESSION_HEADER
 from diagrid.identity.outbound import USER_TOKEN_HEADER
 from diagrid.identity.workflow import workflow_session
 
@@ -33,7 +33,6 @@ from .session_ctx import SessionCtx
 
 REVOKED = "revoked-grant"
 FORBIDDEN = "forbidden-grant"  # the server refuses with a plain 403
-API_TOKEN_HEADER = "dapr-api-token"
 _HEADERS = (
     SESSION_HEADER,
     EXECUTION_HEADER,

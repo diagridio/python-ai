@@ -303,3 +303,33 @@ def test_drop_off_sidecar_drops_everything_on_a_hop_off_the_first_origin():
     asyncio.run(hook(hop))
     assert "dapr-api-token" not in hop.headers
     assert "x-trace" not in hop.headers
+
+
+def test_drop_off_sidecar_drops_everything_off_the_sidecar_by_default():
+    hook = auth_module._drop_off_sidecar(("dapr-api-token", "x-trace"), SIDECAR)
+    assert _hooked(hook, "https://mcp.example/mcp") == {
+        "dapr-api-token": None,
+        "x-trace": None,
+    }
+
+
+def test_drop_off_sidecar_restores_nothing_on_a_redirect_back_to_the_first_origin():
+    hook = auth_module._drop_off_sidecar(("dapr-api-token", "x-trace"), SIDECAR)
+    first = httpx2.Request(
+        "POST", f"{SIDECAR}/mcp", headers={"dapr-api-token": "api", "x-trace": "t"}
+    )
+    asyncio.run(hook(first))
+    assert first.headers["dapr-api-token"] == "api"
+    away = httpx2.Request(
+        "POST",
+        "https://elsewhere.example/mcp",
+        headers=first.headers,
+        extensions=first.extensions,
+    )
+    asyncio.run(hook(away))
+    back = httpx2.Request(
+        "POST", f"{SIDECAR}/mcp", headers=away.headers, extensions=away.extensions
+    )
+    asyncio.run(hook(back))
+    assert "dapr-api-token" not in back.headers
+    assert "x-trace" not in back.headers
