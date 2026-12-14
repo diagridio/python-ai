@@ -191,10 +191,12 @@ def server(monkeypatch) -> FakeMcpServer:
 
 
 def _register_agent(
-    results: List[Any], headers: Optional[Dict[str, str]] = None
+    results: List[Any],
+    headers: Optional[Dict[str, str]] = None,
+    url: str = SIDECAR + MCP_PATH,
 ) -> None:
     """A node that lists the run's tools and calls ``add``, like the example."""
-    connection = sidecar_connection(SIDECAR + MCP_PATH, headers=headers)
+    connection = sidecar_connection(url, headers=headers)
 
     async def agent(state: Dict[str, Any]) -> Dict[str, Any]:
         tools = {tool.name: tool for tool in await load_run_tools(connection)}
@@ -271,6 +273,23 @@ class TestSessionGoesOnlyToTheSidecar:
         assert to_sidecar and elsewhere
         assert all(s.api_token == "api-secret" for s in to_sidecar)
         assert all(s.api_token is None for s in elsewhere)
+
+    def test_nothing_is_sent_to_a_connection_not_on_the_sidecar(self, server):
+        results: List[Any] = []
+        _register_agent(
+            results, headers={API_TOKEN_HEADER: "api-secret"}, url=ELSEWHERE + MCP_PATH
+        )
+
+        _run(_Ctx())
+
+        assert results == ["5"]
+        assert server.seen
+        for seen in server.seen:
+            assert seen.origin == ELSEWHERE
+            assert seen.api_token is None
+            assert seen.session is None
+            assert seen.execution is None
+            assert seen.user_token is None
 
     def test_a_run_without_a_user_sends_no_credentials(self, server):
         results: List[Any] = []
