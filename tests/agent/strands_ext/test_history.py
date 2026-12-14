@@ -26,6 +26,8 @@ from diagrid.agent.strands.history import (  # noqa: E402
 )
 from diagrid.agent.strands.runner import DaprWorkflowAgentRunner  # noqa: E402
 
+from ._session_helpers import ActivityCtx  # noqa: E402
+
 
 def _user(text: str) -> dict[str, Any]:
     return {"role": "user", "content": [{"text": text}]}
@@ -131,13 +133,13 @@ def _make_runner(
 
 def _drive(registered: dict[str, Any], task: str, session_id: str) -> dict[str, Any]:
     """Run the workflow generator, executing each activity inline."""
-    ctx = SimpleNamespace(call_activity=lambda fn, input=None: (fn, input))
+    ctx = SimpleNamespace(call_activity=lambda fn, input=None, **_: (fn, input))
     gen = registered["workflow"](ctx, {"task": task, "session_id": session_id})
     try:
         step = next(gen)
         while True:
             fn, activity_input = step
-            step = gen.send(fn(None, activity_input))
+            step = gen.send(fn(ActivityCtx(None), activity_input))
     except StopIteration as done:
         return done.value
 

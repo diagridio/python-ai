@@ -14,12 +14,22 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Generator
+from typing import Any, Generator, Optional
 
+from dapr.ext.workflow import TaskFailedError
 from strands import Agent
 from strands.types.tools import ToolUse
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
+from diagrid.agent.strands.session import (
+    SESSION_PROPAGATION,
+    McpClientFactory,
+    NonRetryableError,
+    require_identity_extra,
+    run_tool,
+    session_error_result,
+)
+from diagrid.identity.workflow import workflow_session
 from diagrid.identity.start import workflow_client
 
 logger = logging.getLogger(__name__)
@@ -76,6 +86,7 @@ class DurableAgent:
         agent: Agent,
         *,
         name: str,
+        mcp_client_factory: Optional[McpClientFactory] = None,
     ):
         """Create a durable wrapper around a Strands Agent.
 
@@ -85,9 +96,16 @@ class DurableAgent:
                 ``dapr.strands.<TitleCaseName>.workflow`` — the name is
                 TitleCased/sanitized via ``build_workflow_name`` (e.g.
                 ``"schedule-planner"`` → ``dapr.strands.SchedulePlanner.workflow``).
+            mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
+                once per MCP tool activity so the call acts as the run's user.
+                Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                refused session fails the call as non-retryable.  Needs the
+                ``identity`` extra; without it this raises ``ImportError``.
         """
+        require_identity_extra(mcp_client_factory)
         self._agent = agent
         self._name = name
+        self._mcp_client_factory = mcp_client_factory
         self._sanitized_name = sanitize_agent_name(name)
         self._workflow_name = build_workflow_name("strands", name)
 
@@ -105,6 +123,7 @@ class DurableAgent:
         from dapr.ext.workflow import WorkflowRuntime, DaprWorkflowClient
 
         agent = self._agent
+        mcp_client_factory = self._mcp_client_factory
 
         self._workflow_runtime = WorkflowRuntime()
 
@@ -234,14 +253,12 @@ class DurableAgent:
                     "input": tool_input,
                 }
 
-                # Execute the tool
-                async def _execute() -> Any:
-                    result = None
-                    async for event in tool.stream(tool_use, {}):
-                        result = event
-                    return result
-
-                result = asyncio.run(_execute())
+                # Execute the tool as the run's user
+                with workflow_session(ctx) as session:
+                    events = asyncio.run(
+                        run_tool(tool, tool_use, session, mcp_client_factory)
+                    )
+                result = events[-1] if events else None
 
                 # Handle different result formats
                 if isinstance(result, dict) and "toolResult" in result:
@@ -261,6 +278,8 @@ class DurableAgent:
                 )
                 return tool_result
 
+            except NonRetryableError:
+                raise
             except Exception as e:
                 print(f"[ACTIVITY:tool:{tool_name}] Error: {e}", flush=True)
                 import traceback
@@ -355,14 +374,18 @@ class DurableAgent:
                     )
 
                     # Each tool call is a separate activity!
-                    result = yield ctx.call_activity(
-                        execute_tool_activity,
-                        input={
-                            "tool_name": tool_name,
-                            "tool_use_id": tool_use_id,
-                            "tool_input": tool_input,
-                        },
-                    )
+                    try:
+                        result = yield ctx.call_activity(
+                            execute_tool_activity,
+                            input={
+                                "tool_name": tool_name,
+                                "tool_use_id": tool_use_id,
+                                "tool_input": tool_input,
+                            },
+                            propagation=SESSION_PROPAGATION,
+                        )
+                    except TaskFailedError as e:
+                        result = session_error_result(e, tool_use_id)
                     tool_results.append({"toolResult": result})
 
                 # Add tool results to messages
