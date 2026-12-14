@@ -38,7 +38,6 @@ MESSAGE_EVENT = b'event: message\r\ndata: {"jsonrpc": "2.0"}\r\n\r\n'
         # Already under the route, relative to it, or elsewhere: left alone.
         (INVOKE_URL, ROUTED, ROUTED),
         (INVOKE_URL, "messages/?session_id=abc", "messages/?session_id=abc"),
-        (INVOKE_URL, "http://other:80/messages/", "http://other:80/messages/"),
         (f"{SIDECAR}/sse", ANNOUNCED, ANNOUNCED),
         (MCP_ROUTE_URL, "/v1.0/diagrid/mcp/srv/m/", "/v1.0/diagrid/mcp/srv/m/"),
     ],
@@ -51,6 +50,41 @@ def test_routed_endpoint(url, announced, expected):
 def test_an_endpoint_outside_the_mcp_route_is_unroutable(url):
     with pytest.raises(UnroutableEndpointError, match="service invocation"):
         routed_endpoint(url, ANNOUNCED)
+
+
+@pytest.mark.parametrize("url", [INVOKE_URL, MCP_ROUTE_URL, f"{SIDECAR}/sse"])
+@pytest.mark.parametrize(
+    "announced",
+    [
+        "http://other:80/messages/",
+        "//other/messages/",
+        "http://user@127.0.0.1:3500/messages/",
+    ],
+)
+def test_an_endpoint_on_another_origin_is_unroutable(url, announced):
+    with pytest.raises(UnroutableEndpointError, match="another origin"):
+        routed_endpoint(url, announced)
+
+
+@pytest.mark.parametrize("url", [INVOKE_URL, MCP_ROUTE_URL])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1.0/invoke/mcp/method/%2e%2e/%2E%2E/other/method/m",
+        "/v1.0/diagrid/mcp/srv/..%2f..%2fother",
+        "/messages%5c..",
+        "/messages\\..",
+    ],
+)
+def test_an_encoded_separator_on_a_route_is_unroutable(url, path):
+    with pytest.raises(UnroutableEndpointError, match="encoded"):
+        routed_endpoint(url, path)
+
+
+def test_dot_segments_stay_under_the_invoked_app():
+    announced = "/v1.0/invoke/mcp/method/../../other/method/m"
+    routed = routed_endpoint(INVOKE_URL, announced)
+    assert routed == "/v1.0/invoke/mcp/method/v1.0/invoke/other/method/m"
 
 
 class _Chunks(httpx2.AsyncByteStream):
@@ -66,12 +100,14 @@ class _Chunks(httpx2.AsyncByteStream):
         self.closed = True
 
 
-def _received(url, chunks, content_type="text/event-stream; charset=utf-8"):
+def _received(
+    url, chunks, content_type="text/event-stream; charset=utf-8", headers=None
+):
     guard = EndpointGuard(url)
     inner = _Chunks(chunks)
     response = httpx2.Response(
         200,
-        headers={"content-type": content_type},
+        headers={"content-type": content_type, **(headers or {})},
         stream=inner,
         request=httpx2.Request("GET", url),
     )
@@ -120,10 +156,36 @@ def test_raise_for_error_is_quiet_without_an_error():
     EndpointGuard(INVOKE_URL).raise_for_error(RuntimeError("other"))
 
 
-def test_a_stream_past_the_search_limit_passes_unchanged():
-    chunks = [b": " + b"x" * MAX_ENDPOINT_SEARCH_BYTES, b"\r\n\r\n" + ENDPOINT_EVENT]
-    body, guard, _ = _received(INVOKE_URL, chunks)
-    assert body == b"".join(chunks) and guard.error is None
+_PAST_THE_LIMIT = [
+    b": " + b"x" * MAX_ENDPOINT_SEARCH_BYTES,
+    b"\r\n\r\n" + ENDPOINT_EVENT,
+]
+
+
+def test_a_stream_off_the_routes_past_the_search_limit_passes_unchanged():
+    body, guard, _ = _received(f"{SIDECAR}/sse", _PAST_THE_LIMIT)
+    assert body == b"".join(_PAST_THE_LIMIT) and guard.error is None
+
+
+@pytest.mark.parametrize("url", [INVOKE_URL, MCP_ROUTE_URL])
+def test_a_stream_on_a_route_past_the_search_limit_ends_and_raises(url):
+    body, guard, _ = _received(url, _PAST_THE_LIMIT)
+    assert body == b""
+    assert guard.error is not None and "no message endpoint" in str(guard.error)
+
+
+def test_a_compressed_stream_on_a_route_ends_and_raises():
+    body, guard, inner = _received(
+        INVOKE_URL, [ENDPOINT_EVENT], headers={"content-encoding": "gzip"}
+    )
+    assert body == b"" and inner.closed
+    assert guard.error is not None and "content-encoding gzip" in str(guard.error)
+
+
+def test_a_compressed_stream_off_the_routes_is_untouched():
+    url = f"{SIDECAR}/sse"
+    body, guard, _ = _received(url, [b"\x1f\x8b"], headers={"content-encoding": "gzip"})
+    assert body == b"\x1f\x8b" and guard.error is None
 
 
 def test_a_response_that_is_not_an_event_stream_is_untouched():
