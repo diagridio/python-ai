@@ -17,7 +17,7 @@ neither header, and a refused session is shown to the model as a tool error.
 Prerequisites:
     1. An MCP server app that requires a user, with app ID $MCP_APP_ID
        (default: user-mcp), serving streamable HTTP at /mcp
-    2. pip install 'diagrid[crewai,identity]'
+    2. pip install 'diagrid[crewai]'
 
 Run with Dapr:
     dapr run --app-id crewai-mcp-agent --app-port 5001 \

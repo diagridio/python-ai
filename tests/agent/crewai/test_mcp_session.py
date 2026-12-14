@@ -221,7 +221,7 @@ def test_runner_skips_mcp_tools_whose_name_is_taken(monkeypatch, runner_cls, cap
 def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
     monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
-    with pytest.raises(ImportError, match=r"diagrid\[crewai,identity\]"):
+    with pytest.raises(ImportError, match=r"diagrid\[crewai\]"):
         runner_cls(agent, name="agent")
 
 

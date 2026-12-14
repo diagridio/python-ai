@@ -14,7 +14,8 @@ the server config, and raises a
 refuses the session.  The user's config is never changed, and concurrent runs
 never share a client.
 
-Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
+Needs the ``crewai`` extra, which includes ``identity``:
+``pip install 'diagrid[crewai]'``.
 """
 
 from __future__ import annotations
