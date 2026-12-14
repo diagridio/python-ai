@@ -66,6 +66,8 @@ def _list_tools_once() -> None:
         with mcp_client_factory(DiagridIdentityAuth()) as client:
             agent.tool_registry.process_tools(client.list_tools_sync())
         _tools_listed = True
+        # Start the worker only now: a run it resumes after a restart needs the tools.
+        durable.start()
 
 
 def ask(request: Request) -> JSONResponse:
@@ -88,5 +90,4 @@ app = Starlette(routes=[Route("/ask", ask)])
 app.add_middleware(OAuthMiddleware, config=OAUTH)
 
 if __name__ == "__main__":
-    durable.start()
     uvicorn.run(app, host="127.0.0.1", port=int(env("APP_PORT", "8080")))

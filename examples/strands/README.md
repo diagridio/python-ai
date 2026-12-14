@@ -74,19 +74,21 @@ MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
    curl -H "X-Diagrid-User-Token: <access token>" "http://127.0.0.1:8080/ask?task=Who+am+I"
    ```
 
-The app starts the agent's workflow worker with `durable.start()`, then runs
-each request with `durable(task)` inside `acting_as_verified_caller(...)`. The
-run's start carries the caller's token to the sidecar, which grants the run the
-caller's session, and each tool activity calls `mcp_client_factory` with an auth
-bound to it. A `DurableAgent` called outside `acting_as` starts its run with no
-user. When the sidecar refuses the run's session, the tool call fails without
-retries and the model sees why as the tool's error.
+The app runs each request with `durable(task)` inside
+`acting_as_verified_caller(...)`. The run's start carries the caller's token to
+the sidecar, which grants the run the caller's session, and each tool activity
+calls `mcp_client_factory` with an auth bound to it. A `DurableAgent` called
+outside `acting_as` starts its run with no user. When the sidecar refuses the
+run's session, the tool call fails without retries and the model sees why as the
+tool's error.
 
 The first request lists the tools as its caller, because the server refuses a
-listing with no user. Later callers reuse that list, and each of their tool
-calls is still authorized as their own run's user. A `DurableAgent` is a single
-conversation, so the example runs one request at a time and clears
-`agent.messages` before each run, so one caller never sees another's turns.
+listing with no user, and only then starts the agent's workflow worker with
+`durable.start()`, so a run the worker resumes after a restart finds the tools.
+Later callers reuse that list, and each of their tool calls is still authorized
+as their own run's user. A `DurableAgent` is a single conversation, so the
+example runs one request at a time and clears `agent.messages` before each run, so one caller never sees another's
+turns.
 
 ### Crash Recovery Test
 
