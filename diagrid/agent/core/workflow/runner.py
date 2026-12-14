@@ -4,6 +4,7 @@
 """Base workflow runner - shared logic for all framework runners."""
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -12,7 +13,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, nullcontext
 from importlib import metadata
-from typing import TYPE_CHECKING, Any, AsyncIterator, ContextManager, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    ContextManager,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from dapr.ext.workflow import DaprWorkflowClient, WorkflowRuntime, WorkflowStatus
 from dapr_agents.utils.signal.mixin import SignalMixin
@@ -21,6 +32,7 @@ from diagrid.agent.core.discovery import discover_components
 from diagrid.agent.core.metadata.mixins import AgentRegistryMixin
 from diagrid.agent.core.observability import resolve_observability_config
 from diagrid.agent.core.workflow.naming import build_workflow_name
+from diagrid.agent.core.workflow.stream import frame_sse
 from diagrid.identity.errors import UserTokenErrorCodes, UserTokenRejectedError
 from diagrid.identity.start import workflow_client
 
@@ -44,6 +56,10 @@ except ImportError:  # pragma: no cover - older diagrid-core
 
 
 logger = logging.getLogger(__name__)
+
+#: ``authorize(request, workflow_id)`` for ``serve()``: whether the HTTP
+#: request (a Starlette ``Request``) may read or act on that run.
+RunAuthorizer = Callable[[Any, str], Union[bool, Awaitable[bool]]]
 
 # The environment variable that sets whether this process executes workflows.
 # Its values are documented on ``BaseWorkflowRunner``.
@@ -70,6 +86,16 @@ _SERVE_DEPENDENCIES_MESSAGE = (
 )
 
 
+async def _within(
+    block: Callable[[], ContextManager[None]],
+    events: AsyncIterator[Tuple[str, Any]],
+) -> AsyncIterator[Tuple[str, Any]]:
+    """Yield ``events`` with ``block()`` open around their iteration."""
+    with block():
+        async for event in events:
+            yield event
+
+
 def _is_worker_from_env() -> bool:
     return os.environ.get(WORKER_ENV, "").strip().lower() not in ("false", "0")
 
@@ -93,6 +119,156 @@ _FRAMEWORK_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: A failed status poll is retried this many times in a row (only when the
+#: caller asks, and only for a transient error: see ``_is_transient_poll_error``)
+#: before the run's outcome is given up as unknown, waiting
+#: ``POLL_RETRY_BASE_SECONDS`` (doubling, capped at ``POLL_RETRY_MAX_SECONDS``)
+#: between tries: about a minute in all, enough for a sidecar restart or a
+#: rolling update.
+POLL_MAX_ERRORS = 10
+POLL_RETRY_BASE_SECONDS = 0.5
+POLL_RETRY_MAX_SECONDS = 10.0
+
+
+def _transient_grpc_codes() -> frozenset:  # type: ignore[type-arg]
+    import grpc
+
+    return frozenset(
+        {
+            grpc.StatusCode.UNAVAILABLE,
+            grpc.StatusCode.DEADLINE_EXCEEDED,
+            grpc.StatusCode.ABORTED,
+            grpc.StatusCode.RESOURCE_EXHAUSTED,
+            grpc.StatusCode.CANCELLED,
+        }
+    )
+
+
+def _is_transient_poll_error(error: BaseException) -> bool:
+    """A failed poll worth retrying: the call may succeed if tried again.
+
+    A gRPC error with a status that says the sidecar was briefly unreachable
+    or busy (``UNAVAILABLE``, ``DEADLINE_EXCEEDED``, ``ABORTED``,
+    ``RESOURCE_EXHAUSTED``, ``CANCELLED``), or a connection or timeout error.
+    Anything else cannot get better by waiting and surfaces at once: a
+    permission, authentication or argument status, a bad socket path
+    (``FileNotFoundError``), a TLS failure, a programming error.
+    """
+    if isinstance(error, (ConnectionError, TimeoutError)):
+        return True
+    try:
+        import grpc
+    except ImportError:  # pragma: no cover - dapr depends on grpcio
+        return False
+    if not isinstance(error, grpc.RpcError):
+        return False
+    code_of = getattr(error, "code", None)
+    if not callable(code_of):
+        return False
+    try:
+        return code_of() in _transient_grpc_codes()
+    except Exception:
+        return False
+
+
+def _poll_retry_delay(
+    error: BaseException, failed_polls: int, retry: bool, workflow_id: str
+) -> Optional[float]:
+    """Seconds to wait before polling again, or ``None`` to raise ``error``.
+
+    ``failed_polls`` counts consecutive failures, this one included.
+    """
+    if (
+        not retry
+        or not _is_transient_poll_error(error)
+        or failed_polls > POLL_MAX_ERRORS
+    ):
+        return None
+    delay = min(
+        POLL_RETRY_BASE_SECONDS * 2 ** (failed_polls - 1), POLL_RETRY_MAX_SECONDS
+    )
+    logger.warning(
+        "Polling workflow %s failed (%d of %d), retrying in %.1fs: %s",
+        workflow_id,
+        failed_polls,
+        POLL_MAX_ERRORS,
+        delay,
+        error,
+    )
+    return delay
+
+
+def _completed_event(
+    state: Any, workflow_id: str, parse_output: Optional[Callable[..., Any]]
+) -> dict[str, Any]:
+    """The ``workflow_completed`` event for a finished workflow's ``state``."""
+    output_data = state.serialized_output
+    if not output_data:
+        return {"type": "workflow_completed", "workflow_id": workflow_id}
+    try:
+        output_dict = (
+            json.loads(output_data) if isinstance(output_data, str) else output_data
+        )
+        if parse_output:
+            return parse_output(workflow_id, output_dict)  # type: ignore[no-any-return]
+        return {
+            "type": "workflow_completed",
+            "workflow_id": workflow_id,
+            "output": output_dict,
+        }
+    except Exception as e:
+        return {
+            "type": "workflow_completed",
+            "workflow_id": workflow_id,
+            "raw_output": output_data,
+            "parse_error": str(e),
+        }
+
+
+def _terminal_event(
+    state: Any, workflow_id: str, parse_output: Optional[Callable[..., Any]]
+) -> Optional[dict[str, Any]]:
+    """The event that ends a poll for ``state``, or ``None`` while it is running."""
+    status = state.runtime_status
+    if status == WorkflowStatus.COMPLETED:
+        return _completed_event(state, workflow_id, parse_output)
+    if status == WorkflowStatus.FAILED:
+        error_info = None
+        if state.failure_details:
+            fd = state.failure_details
+            error_info = {
+                "message": getattr(fd, "message", str(fd)),
+                "error_type": getattr(fd, "error_type", None),
+                "stack_trace": getattr(fd, "stack_trace", None),
+            }
+        return {
+            "type": "workflow_failed",
+            "workflow_id": workflow_id,
+            "error": error_info,
+        }
+    if status == WorkflowStatus.TERMINATED:
+        return {"type": "workflow_terminated", "workflow_id": workflow_id}
+    return None
+
+
+def fold_run_event(result: dict, event: dict) -> bool:  # type: ignore[type-arg]
+    """Fold one event of a run into ``result``, the body of ``POST /agent/run``.
+
+    Returns ``True`` when ``event`` is the run's last. The same fold builds the
+    returned body of a plain call and the result published for a streamed one,
+    so the two cannot drift apart.
+    """
+    kind = event["type"]
+    if kind == "workflow_started":
+        result["instance_id"] = event["workflow_id"]
+        if event.get("thread_id"):
+            result["thread_id"] = event["thread_id"]
+    elif kind in ("workflow_completed", "workflow_failed", "workflow_interrupted"):
+        result.update(event)
+        return True
+    return False
+
+
 def _framework_version(framework: str) -> Optional[str]:
     """Return the installed version of the library behind ``framework``, or None."""
     for distribution in _FRAMEWORK_DISTRIBUTIONS.get(
@@ -103,6 +279,32 @@ def _framework_version(framework: str) -> Optional[str]:
         except metadata.PackageNotFoundError:
             continue
     return None
+
+
+async def _next_state(
+    client: Any, workflow_id: str, poll_interval: float, retry_failed_polls: bool
+) -> Any:
+    """The workflow's state after ``poll_interval``, retrying a failed poll.
+
+    The poll failed, not the workflow (a sidecar restart, a dropped call):
+    retry, and give up only on a poll that keeps failing, so the caller learns
+    the run's fate is unknown.
+    """
+    failed_polls = 0
+    while True:
+        await asyncio.sleep(poll_interval)
+        try:
+            # A blocking gRPC call: off the loop, or every other run's
+            # tokens (and all HTTP handling) wait for the sidecar.
+            return await asyncio.to_thread(
+                client.get_workflow_state, instance_id=workflow_id
+            )
+        except Exception as e:
+            failed_polls += 1
+            delay = _poll_retry_delay(e, failed_polls, retry_failed_polls, workflow_id)
+            if delay is None:
+                raise
+            await asyncio.sleep(delay)
 
 
 class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
@@ -197,6 +399,31 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             from diagrid.agent.core.state import DaprStateStore
 
             self._state_store = DaprStateStore(store_name=discovered.memory_store_name)
+
+        #: The state store workflows keep their state in, if discovery saw one
+        #: that expires keys: a runner without a store of its own falls back
+        #: to it for data that relies on ``ttlInSeconds`` to go away.
+        self._workflow_store_name: Optional[str] = self._ttl_workflow_store(discovered)
+
+    def _ttl_workflow_store(self, discovered: Any) -> Optional[str]:
+        """The workflow state store, if it reports ``TTL``; logs the choice."""
+        name: Optional[str] = getattr(discovered, "workflow_store_name", None)
+        if not name or self._state_store is not None:
+            return name if getattr(discovered, "workflow_store_ttl", False) else None
+        if not getattr(discovered, "workflow_store_ttl", False):
+            logger.warning(
+                "The workflow state store %r does not report TTL support, so "
+                "it is not used for data that must expire (stream logs, thread "
+                "state); add a state store named 'agent-memory' for them",
+                name,
+            )
+            return None
+        logger.info(
+            "No 'agent-memory' state store: stream logs and thread state are "
+            "kept in the workflow state store %r",
+            name,
+        )
+        return name
 
     @property
     def workflow_name(self) -> str:
@@ -317,7 +544,21 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             "last_updated_at": (
                 str(state.last_updated_at) if state.last_updated_at else None
             ),
+            **self._status_result(state),
         }
+
+    def _status_result(self, state: Any) -> dict[str, Any]:
+        """What :meth:`get_workflow_status` adds about how the run ended.
+
+        A runner whose workflow output it can read overrides this; by default a
+        failed workflow carries its failure message and nothing else is added.
+        """
+        if state.runtime_status != WorkflowStatus.FAILED:
+            return {}
+        details = state.failure_details
+        if details is None:
+            return {"error": "Workflow failed"}
+        return {"error": str(getattr(details, "message", details))}
 
     def terminate_workflow(self, workflow_id: str) -> None:
         """Terminate a running workflow.
@@ -356,29 +597,25 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         *,
         poll_interval: float = 0.5,
         parse_output: Any = None,
+        retry_failed_polls: bool = False,
+        running_event: Optional[Callable[[Any], Optional[dict[str, Any]]]] = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Poll a running workflow and yield status/completion events.
 
-        Args:
-            workflow_id: The workflow instance ID.
-            session_id: Session identifier for event metadata.
-            poll_interval: Seconds between polls.
-            parse_output: Optional callable to parse serialized output
-                into a completion event dict. If None, raw output is
-                returned.
-
-        Yields:
-            Event dictionaries with workflow progress updates.
+        ``parse_output`` turns the serialized output into a completion event
+        dict (the raw output is returned without one). ``retry_failed_polls``
+        rides out a failed poll that looks transient (see ``POLL_MAX_ERRORS``)
+        instead of raising at once; a runner opts in when it can tell its
+        caller that the run's fate is unknown. ``running_event`` may end the
+        poll of a run that is still running (one paused for input): the event
+        it returns for a state is yielded last.
         """
         assert self._workflow_client is not None
-
         previous_status = None
-
         while True:
-            await asyncio.sleep(poll_interval)
-
-            state = self._workflow_client.get_workflow_state(instance_id=workflow_id)
-
+            state = await _next_state(
+                self._workflow_client, workflow_id, poll_interval, retry_failed_polls
+            )
             if state is None:
                 yield {
                     "type": "workflow_error",
@@ -396,58 +633,11 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 }
                 previous_status = state.runtime_status
 
-            if state.runtime_status == WorkflowStatus.COMPLETED:
-                output_data = state.serialized_output
-                if output_data:
-                    try:
-                        output_dict = (
-                            json.loads(output_data)
-                            if isinstance(output_data, str)
-                            else output_data
-                        )
-                        if parse_output:
-                            yield parse_output(workflow_id, output_dict)
-                        else:
-                            yield {
-                                "type": "workflow_completed",
-                                "workflow_id": workflow_id,
-                                "output": output_dict,
-                            }
-                    except Exception as e:
-                        yield {
-                            "type": "workflow_completed",
-                            "workflow_id": workflow_id,
-                            "raw_output": output_data,
-                            "parse_error": str(e),
-                        }
-                else:
-                    yield {
-                        "type": "workflow_completed",
-                        "workflow_id": workflow_id,
-                    }
-                break
-
-            elif state.runtime_status == WorkflowStatus.FAILED:
-                error_info = None
-                if state.failure_details:
-                    fd = state.failure_details
-                    error_info = {
-                        "message": getattr(fd, "message", str(fd)),
-                        "error_type": getattr(fd, "error_type", None),
-                        "stack_trace": getattr(fd, "stack_trace", None),
-                    }
-                yield {
-                    "type": "workflow_failed",
-                    "workflow_id": workflow_id,
-                    "error": error_info,
-                }
-                break
-
-            elif state.runtime_status == WorkflowStatus.TERMINATED:
-                yield {
-                    "type": "workflow_terminated",
-                    "workflow_id": workflow_id,
-                }
+            terminal = _terminal_event(state, workflow_id, parse_output)
+            if terminal is None and running_event is not None:
+                terminal = running_event(state)
+            if terminal is not None:
+                yield terminal
                 break
 
     # ------------------------------------------------------------------
@@ -474,6 +664,111 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     # Shared serve pattern
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _result_publisher(
+        pubsub_name: Optional[str], publish_topic: Optional[str]
+    ) -> Optional[Callable[[dict], None]]:  # type: ignore[type-arg]
+        """The function that publishes a run's result, or ``None`` without a topic.
+
+        Blocking: callers run it off the event loop. A failure is logged, not
+        raised, so publishing never fails the run.
+        """
+        if not (pubsub_name and publish_topic):
+            return None
+        from diagrid.agent.core.pubsub import DaprPubSub
+
+        client = DaprPubSub(pubsub_name=pubsub_name)
+
+        def publish(result: dict) -> None:  # type: ignore[type-arg]
+            try:
+                client.publish(publish_topic, result)
+                logger.info("Published result to topic=%s", publish_topic)
+            except Exception as e:
+                logger.error("Failed to publish result: %s", str(e))
+
+        return publish
+
+    @staticmethod
+    def _add_subscription_routes(
+        app: Any,
+        pubsub_name: str,
+        subscribe_topic: str,
+        run_and_collect: Callable[[dict], Any],  # type: ignore[type-arg]
+    ) -> None:
+        """Register the Dapr programmatic subscription and its event route."""
+        from fastapi import Request
+
+        @app.get("/dapr/subscribe")
+        async def dapr_subscribe() -> list:  # type: ignore[type-arg]
+            return [
+                {
+                    "pubsubname": pubsub_name,
+                    "topic": subscribe_topic,
+                    "route": f"/events/{subscribe_topic}",
+                }
+            ]
+
+        @app.post(f"/events/{subscribe_topic}")
+        async def handle_topic_event(request: Request) -> dict:  # type: ignore[type-arg]
+            body = await request.json()
+
+            # Extract task from CloudEvent data
+            data = body.get("data", body)
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except (json.JSONDecodeError, TypeError):
+                    data = {"task": data}
+            if isinstance(data, dict) and "task" not in data:
+                data = {"task": json.dumps(data) if data else ""}
+
+            logger.info("Received event on topic=%s", subscribe_topic)
+            try:
+                return await run_and_collect(data)  # type: ignore[no-any-return]
+            except UserTokenRejectedError as err:
+                # Redelivery cannot add a user to the event, so drop it
+                # rather than have the sidecar retry it forever.
+                logger.warning(
+                    "Dropped event on topic=%s: %s", subscribe_topic, err.code
+                )
+                return {"status": _PUBSUB_DROP}
+
+    def _stream_response(
+        self,
+        request: dict,  # type: ignore[type-arg]
+        on_result: Optional[Callable[[dict], None]],  # type: ignore[type-arg]
+        acting_as: Optional[Callable[[], ContextManager[None]]] = None,
+    ) -> Any:
+        """The SSE response of a ``POST /agent/run`` with ``"stream": true``.
+
+        ``acting_as`` opens the block the run starts in (see
+        ``serve(oauth=...)``). The run starts while the response is streamed,
+        after the handler has returned, so the block is opened around the
+        stream itself.
+        """
+        from fastapi import HTTPException
+        from fastapi.responses import StreamingResponse
+
+        # A bad request is refused with a 4xx now: once the response starts,
+        # its 200 is committed and an error can only be in-band.
+        try:
+            self._validate_stream_request(request)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        session_id = request.get(
+            "session_id", request.get("thread_id", uuid.uuid4().hex)
+        )
+        events = self._serve_stream(request, session_id, on_result=on_result)
+        if acting_as is not None:
+            events = _within(acting_as, events)
+        return StreamingResponse(
+            frame_sse(events),
+            media_type="text/event-stream",
+            # Without these an ingress or reverse proxy may buffer the stream
+            # and hand the client its tokens in one batch.
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     def serve(
         self,
         *,
@@ -482,12 +777,25 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         pubsub_name: Optional[str] = None,
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
+        authorize: Optional[RunAuthorizer] = None,
         oauth: Optional["OAuthConfig"] = None,
     ) -> None:
         """Start an HTTP server exposing /agent/run endpoints.
 
         Creates a FastAPI app, calls ``_setup_telemetry()``, starts the
         runtime, and registers POST/GET ``/agent/run`` endpoints.
+
+        A runner that supports it (the LangGraph runner does) answers
+        ``POST /agent/run`` with ``"stream": true`` (the JSON boolean, nothing
+        else) as server-sent events. The
+        keys ``stream`` and ``stream_mode`` are reserved on such a request. The
+        last event is ``workflow_completed``, ``workflow_failed`` or
+        ``workflow_interrupted``; its data is also what gets published to
+        ``publish_topic``. Which replicas a stream
+        reaches depends on the runner's stream transport (see the runner's
+        README). A client that disconnects ends the stream but not the
+        workflow, which keeps running; with ``publish_topic`` set its result is
+        still published when the run ends.
 
         When pub/sub parameters are provided, also registers Dapr
         programmatic subscription endpoints so the agent can receive
@@ -500,9 +808,16 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 communication (e.g. ``"agent-pubsub"``).
             subscribe_topic: Topic to subscribe to for incoming tasks.
             publish_topic: Topic to publish results to after completion.
+            authorize: Called as ``authorize(request, workflow_id)`` (sync or
+                async) before every route that names a run, ``GET
+                /agent/run/{workflow_id}`` and a runner's own run routes; a
+                falsy result answers ``403``. The runner has no notion of who
+                started a run, so without it those routes answer anyone who
+                knows a run's id.
             oauth: Verify the caller on the ``/agent`` routes with
                 :class:`diagrid.identity.asgi.OAuthMiddleware`, and start
-                each run as that caller. Needs ``diagrid[identity]``. See
+                each run, streamed or not, as that caller. Needs
+                ``diagrid[identity]``. See
                 :func:`diagrid.identity.asgi.acting_as_verified_caller` for
                 which callers a run can start as. Runs started from pub/sub
                 events carry no caller, so they start with no user; with
@@ -517,6 +832,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             pubsub_name=pubsub_name,
             subscribe_topic=subscribe_topic,
             publish_topic=publish_topic,
+            authorize=authorize,
             oauth=oauth,
         )
         uvicorn.run(app, host=host, port=port)
@@ -527,6 +843,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         pubsub_name: Optional[str] = None,
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
+        authorize: Optional[RunAuthorizer] = None,
         oauth: Optional["OAuthConfig"] = None,
     ) -> "FastAPI":
         """Build the FastAPI app ``serve()`` runs."""
@@ -537,6 +854,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             raise ImportError(_SERVE_DEPENDENCIES_MESSAGE)
 
         app = FastAPI(lifespan=self._serve_lifespan)
+        self._run_authorizer = authorize
 
         # With oauth, the /agent routes live on a mounted app of their own,
         # so the middleware does not also refuse the sidecar's pub/sub calls.
@@ -553,12 +871,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         self._setup_telemetry()
         self._setup_serve_defaults()
 
-        # Set up pub/sub publisher if configured
-        pubsub_client = None
-        if pubsub_name and publish_topic:
-            from diagrid.agent.core.pubsub import DaprPubSub
-
-            pubsub_client = DaprPubSub(pubsub_name=pubsub_name)
+        publish = self._result_publisher(pubsub_name, publish_topic)
 
         runner_ref = self
 
@@ -566,30 +879,21 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             """Run the agent and collect the result."""
             session_id = request.get(
                 "session_id",
-                request.get("thread_id", uuid.uuid4().hex[:8]),
+                request.get("thread_id", uuid.uuid4().hex),
             )
             result: dict[str, Any] = {}
             async for event in runner_ref._serve_run(
                 request=request, session_id=session_id
             ):
-                if event["type"] == "workflow_started":
-                    result["instance_id"] = event["workflow_id"]
-                elif event["type"] == "workflow_completed":
-                    result.update(event)
-                    break
-                elif event["type"] == "workflow_failed":
-                    result.update(event)
+                if fold_run_event(result, event):
                     break
 
-            # Publish result to topic if configured
-            if pubsub_client and publish_topic:
-                try:
-                    pubsub_client.publish(publish_topic, result)
-                    logger.info("Published result to topic=%s", publish_topic)
-                except Exception as e:
-                    logger.error("Failed to publish result: %s", str(e))
-
+            if publish:
+                await asyncio.to_thread(publish, result)
             return result
+
+        # Only a run that is published needs to outlive its client.
+        on_result = publish
 
         def _acting_as_caller(http_request: Request) -> ContextManager[None]:
             if oauth is None:
@@ -603,6 +907,25 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         @agent_app.post(f"{agent_prefix}/run")
         async def run_agent(request: dict, http_request: Request) -> Any:  # type: ignore[type-arg]
             try:
+                self._validate_run_request(request)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            try:
+                # Only the JSON value true streams. Anything else ("false", an
+                # object) is a plain request whose "stream" key may be the
+                # graph's own.
+                if request.get("stream") is True and self._supports_serve_stream:
+                    if oauth is None:
+                        return self._stream_response(request, on_result)
+                    # Refuse a caller who cannot start the run before the
+                    # stream's 200 is committed.
+                    with _acting_as_caller(http_request):
+                        pass
+                    return self._stream_response(
+                        request,
+                        on_result,
+                        acting_as=lambda: _acting_as_caller(http_request),
+                    )
                 with _acting_as_caller(http_request):
                     return await _run_and_collect(request)
             except UserTokenRejectedError as err:
@@ -618,50 +941,20 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 )
 
         @agent_app.get(f"{agent_prefix}/run/{{workflow_id}}")
-        async def get_status(workflow_id: str) -> dict:  # type: ignore[type-arg]
-            status = self.get_workflow_status(workflow_id)
+        async def get_status(workflow_id: str, request: Request) -> dict:  # type: ignore[type-arg]
+            await self._authorize_run(request, workflow_id)
+            # Off the loop: the state lookup is a blocking gRPC call.
+            status = await asyncio.to_thread(self.get_workflow_status, workflow_id)
             if status is None:
                 raise HTTPException(status_code=404, detail="Workflow not found")
             return status
 
-        # Register Dapr programmatic subscription if configured
         if pubsub_name and subscribe_topic:
+            self._add_subscription_routes(
+                app, pubsub_name, subscribe_topic, _run_and_collect
+            )
 
-            @app.get("/dapr/subscribe")
-            async def dapr_subscribe() -> list:  # type: ignore[type-arg]
-                return [
-                    {
-                        "pubsubname": pubsub_name,
-                        "topic": subscribe_topic,
-                        "route": f"/events/{subscribe_topic}",
-                    }
-                ]
-
-            @app.post(f"/events/{subscribe_topic}")
-            async def handle_topic_event(request: Request) -> dict:  # type: ignore[type-arg]
-                body = await request.json()
-
-                # Extract task from CloudEvent data
-                data = body.get("data", body)
-                if isinstance(data, str):
-                    try:
-                        data = json.loads(data)
-                    except (json.JSONDecodeError, TypeError):
-                        data = {"task": data}
-                if isinstance(data, dict) and "task" not in data:
-                    data = {"task": json.dumps(data) if data else ""}
-
-                logger.info("Received event on topic=%s", subscribe_topic)
-                try:
-                    return await _run_and_collect(data)
-                except UserTokenRejectedError as err:
-                    # Redelivery cannot add a user to the event, so drop it
-                    # rather than have the sidecar retry it forever.
-                    logger.warning(
-                        "Dropped event on topic=%s: %s", subscribe_topic, err.code
-                    )
-                    return {"status": _PUBSUB_DROP}
-
+        self._add_routes(agent_app, agent_prefix)
         return app
 
     # ------------------------------------------------------------------
@@ -701,6 +994,67 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         ...
         # Make this an async generator
         yield  # type: ignore[misc]  # pragma: no cover
+
+    # Runners that can stream a run as Server-Sent Events set this and
+    # implement ``_serve_stream`` (used by ``POST /agent/run`` with
+    # ``"stream": true``).
+    _supports_serve_stream = False
+
+    def _add_routes(self, app: Any, prefix: str = "/agent") -> None:
+        """Register a runner's own routes on the ``serve()`` app. Default: none.
+
+        Each route's path starts with ``prefix`` (``""`` when ``serve(oauth=...)``
+        mounts the ``/agent`` routes on an app of their own). A route that
+        names a run calls :meth:`_authorize_run` first.
+        """
+        return None
+
+    _run_authorizer: Optional[RunAuthorizer] = None
+
+    async def _authorize_run(self, request: Any, workflow_id: str) -> None:
+        """Raise ``403`` unless ``serve(authorize=...)`` lets ``request`` at the run."""
+        authorize = self._run_authorizer
+        if authorize is None:
+            return
+        allowed = authorize(request, workflow_id)
+        if inspect.isawaitable(allowed):
+            allowed = await allowed
+        if not allowed:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+    def _validate_run_request(self, request: dict) -> None:  # type: ignore[type-arg]
+        """Raise ``ValueError`` if a ``POST /agent/run`` (any kind) is invalid.
+
+        The client gets a 422 and no run starts. Default: accept all.
+        """
+        return None
+
+    def _validate_stream_request(self, request: dict) -> None:  # type: ignore[type-arg]
+        """Raise ``ValueError`` if a streaming request is invalid.
+
+        Called before the SSE response is started, so the client gets a 422
+        rather than a 200 whose only event is a failure. Default: accept all.
+        """
+        return None
+
+    def _serve_stream(
+        self,
+        request: dict,  # type: ignore[type-arg]
+        session_id: str,
+        on_result: Optional[Callable[[dict], None]] = None,  # type: ignore[type-arg]
+    ) -> AsyncIterator[Tuple[str, Any]]:
+        """Yield ``(event_name, data)`` pairs for a run. Opt-in per runner.
+
+        The last pair is ``workflow_completed``, ``workflow_failed`` or
+        ``workflow_interrupted`` with the run's terminal event as data. Framing as SSE is done by ``serve()``.
+
+        ``on_result`` is how a run gets published: the runner calls it once
+        with the same result a plain ``POST /agent/run`` would return (see
+        :func:`fold_run_event`) when the run ends.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     def _register_workflow_components(self) -> None:
