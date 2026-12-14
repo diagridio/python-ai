@@ -238,6 +238,11 @@ def test_the_session_client_keeps_the_helper_settings(seen, monkeypatch):
             "http://sidecar:3500/v1.0/diagrid/mcp/gh/sse",
         ),
         (
+            "http://sidecar:3500",
+            {"path": "/mcp/"},
+            "http://sidecar:3500/v1.0/diagrid/mcp/gh/mcp/",
+        ),
+        (
             "http://ignored:1",
             {"sidecar_url": "https://other:443"},
             "https://other:443/v1.0/diagrid/mcp/gh/mcp",

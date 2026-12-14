@@ -87,7 +87,9 @@ class SidecarMCPClient(MCPClient):
 
         base = (sidecar_url or default_sidecar_url()).rstrip("/")
         self.server = server
-        self.url = f"{base}{MCP_ROUTE}/{server}/{'/'.join(segments)}"
+        # Keep a trailing slash: a server serving there would redirect, unfollowed.
+        trailing = "/" if path.endswith("/") else ""
+        self.url = f"{base}{MCP_ROUTE}/{server}/{'/'.join(segments)}{trailing}"
         self._sidecar_url = sidecar_url
         self._client_kwargs = client_kwargs
         unbound = DiagridIdentityAuth(sidecar_url=sidecar_url)
