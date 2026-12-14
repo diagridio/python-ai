@@ -1585,7 +1585,7 @@ requires-dist = [
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.15.39,<1.16" },
     { name = "dapr", extras = ["langgraph", "strands"], marker = "extra == 'agent-core'", specifier = ">=1.19.0" },
     { name = "dapr", extras = ["workflow"], specifier = ">=1.19.0" },
-    { name = "dapr-agents", marker = "extra == 'agent-core'", specifier = ">=1.1.1" },
+    { name = "dapr-agents", marker = "extra == 'agent-core'", specifier = ">=1.2.0" },
     { name = "deepagents", marker = "extra == 'deepagents'", specifier = ">=0.5.6" },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'adk'", editable = "." },
     { name = "diagrid", extras = ["agent-core"], marker = "extra == 'awsbedrock'", editable = "." },
