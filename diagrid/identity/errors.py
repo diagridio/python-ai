@@ -15,6 +15,7 @@ from typing import Final, Optional
 __all__ = [
     "IdentityNotConfiguredError",
     "OAuthErrorCodes",
+    "SessionConfigurationError",
     "SessionExpiredError",
     "SessionForwardUnsupportedError",
     "SessionInsufficientScopeError",
@@ -69,6 +70,10 @@ class IdentityNotConfiguredError(RuntimeError):
 
     Subclasses :class:`RuntimeError`, which is what the middleware catches.
     """
+
+
+class SessionConfigurationError(ValueError):
+    """The app is configured in a way that could send one user's session for another."""
 
 
 class WorkflowSessionErrorCodes:

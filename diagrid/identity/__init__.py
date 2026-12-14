@@ -56,6 +56,7 @@ from diagrid.identity.acting import TokenProvider, acting_as
 from diagrid.identity.errors import (
     IdentityNotConfiguredError,
     OAuthErrorCodes,
+    SessionConfigurationError,
     SessionExpiredError,
     SessionForwardUnsupportedError,
     SessionInsufficientScopeError,
@@ -73,6 +74,7 @@ __all__ = [
     "IdentityNotConfiguredError",
     "OAuthConfig",
     "OAuthErrorCodes",
+    "SessionConfigurationError",
     "SessionExpiredError",
     "SessionForwardUnsupportedError",
     "SessionInsufficientScopeError",
