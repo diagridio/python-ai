@@ -15,15 +15,20 @@ import pytest
 # Test-only: the SDK's generated task hub stubs, to serve the calls a real
 # DaprWorkflowClient makes.
 from dapr.ext.workflow._durabletask.internal import (
+    orchestration_pb2 as orchestration,
     orchestrator_service_pb2 as pb,
     orchestrator_service_pb2_grpc as stubs,
+    protos,
 )
+from google.protobuf import wrappers_pb2
 
 START = "StartInstance"
 GET = "GetInstance"
 TERMINATE = "TerminateInstance"
 RAISE_EVENT = "RaiseEvent"
 PURGE = "PurgeInstances"
+WAIT = "WaitForInstanceCompletion"
+COMPLETED_OUTPUT = '"done"'
 
 
 class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
@@ -33,6 +38,8 @@ class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
         self.calls: List[Tuple[str, Dict[str, str]]] = []
         self.start_inputs: List[str] = []
         self.refuse_start: Optional[Tuple[grpc.StatusCode, str]] = None
+        # When set, every run reads back as completed with this JSON output.
+        self.completed_output: Optional[str] = None
         self._lock = threading.Lock()
 
     def _record(self, method: str, context: grpc.ServicerContext) -> None:
@@ -53,7 +60,26 @@ class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
 
     def GetInstance(self, request, context):  # noqa: N802
         self._record(GET, context)
-        return pb.GetInstanceResponse(exists=False)
+        if self.completed_output is None:
+            return pb.GetInstanceResponse(exists=False)
+        state = orchestration.WorkflowState(
+            instanceId=request.instanceId,
+            workflowStatus=orchestration.ORCHESTRATION_STATUS_COMPLETED,
+            output=wrappers_pb2.StringValue(value=self.completed_output),
+        )
+        return pb.GetInstanceResponse(exists=True, workflowState=state)
+
+    def WaitForInstanceCompletion(self, request, context):  # noqa: N802
+        self._record(WAIT, context)
+        response = pb.GetInstanceResponse(exists=True)
+        state = response.workflowState
+        state.instanceId = request.instanceId
+        state.name = "workflow"
+        state.workflowStatus = protos.ORCHESTRATION_STATUS_COMPLETED
+        state.output.value = COMPLETED_OUTPUT
+        state.createdTimestamp.GetCurrentTime()
+        state.lastUpdatedTimestamp.GetCurrentTime()
+        return response
 
     def TerminateInstance(self, request, context):  # noqa: N802
         self._record(TERMINATE, context)

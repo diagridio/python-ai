@@ -21,6 +21,23 @@ headers on each HTTP request its tool call makes, so reach every HTTP tool
 the agent calls through the app's own sidecar.  A run without a user sends
 neither, and no tool call ever sends the user's token.
 
+To start a run on a user's behalf, run it through an ``AgentRunner`` whose
+workflow client carries the start interceptor, inside
+:func:`~diagrid.identity.acting_as`::
+
+    from dapr_agents import AgentRunner
+    from diagrid.identity import acting_as
+    from diagrid.identity.start import workflow_client
+
+    runner = AgentRunner(wf_client=workflow_client())
+    with acting_as(user_token):
+        await runner.run(agent, {"task": "..."})
+
+The runner's client makes the start, so only ``StartInstance`` carries the
+user's token; the runner's other calls, and the agent's own client, send none.
+Open the block around the run only: a ``subscribe()`` or ``serve()``
+called inside it could start later runs as that user.
+
 Needs dapr-agents 1.2.0 or later, the first release with ``tool_call_headers``.
 """
 

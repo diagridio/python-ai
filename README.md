@@ -292,6 +292,71 @@ def call_tool(ctx, payload):
         raise mapped.activity_failure from None
 ```
 
+### Custom agent frameworks
+
+The `diagrid.agent` runners wire all of this up themselves. A framework that runs
+its own Dapr workflow does it itself, in three places:
+
+```python
+from dapr.ext.workflow import DaprWorkflowClient
+
+from diagrid.identity import acting_as
+from diagrid.identity.http import AsyncClient
+from diagrid.identity.start import start_interceptors
+from diagrid.identity.workflow import SESSION_PROPAGATION, with_workflow_session
+
+TOOL_URL = "http://127.0.0.1:3500/v1.0/invoke/tools/method/run"  # through the sidecar
+
+
+def get_token() -> str:
+    """The user's access token, called before each start."""
+    ...
+
+
+# A tool activity: decorated, and making its calls on an identity client.
+@with_workflow_session
+async def call_tool(ctx, task):
+    async with AsyncClient() as http_client:
+        response = await http_client.post(TOOL_URL, json=task)
+        return response.json()
+
+
+# The workflow: every tool activity scheduled with the session propagation scope.
+def agent_run(ctx, task):
+    result = yield ctx.call_activity(call_tool, input=task, propagation=SESSION_PROPAGATION)
+    return result
+
+
+# The start: a client with the start interceptor, inside acting_as.
+client = DaprWorkflowClient(interceptors=start_interceptors())
+with acting_as(get_token):
+    instance_id = client.schedule_new_workflow(agent_run, input={"query": "..."})
+```
+
+- `start_interceptors()` gives `DaprWorkflowClient(interceptors=...)` an interceptor
+  that sends the open `acting_as` block's token as `StartInstance` metadata and
+  adds nothing to any other call. The token never goes in the workflow input. A
+  start outside the block starts a run with no user;
+  `start_interceptors(require_user=True)` refuses such a start instead, with a
+  `UserTokenRejectedError`.
+- `acting_as` takes the token or a synchronous provider, called before each start.
+  In an ASGI app behind `OAuthMiddleware`, `acting_as_verified_caller(request, config)`
+  from `diagrid.identity.asgi` opens the block for the verified caller. It does so
+  only when `config` pins the identity provider's `issuer`, and then callers must
+  reach the app directly with that provider's token: the sidecar's inbound token
+  exchange would replace it with a dataplane token.
+- For an MCP client, hand it the identity client, for example
+  `async with AsyncClient() as c: streamable_http_client(url, http_client=c)`, and
+  address the server through the sidecar at
+  `<sidecar>/v1.0/diagrid/mcp/<server>/<path>`. On mcp 1.x a type checker rejects
+  that argument, which is annotated `httpx.AsyncClient`; it works at runtime.
+
+A tool call in a run started as the user carries the session and execution headers
+and no user token. A tool call in a run with no user carries no credential at all.
+[`examples/identity/custom_framework.py`](https://github.com/diagridio/python-ai/blob/main/examples/identity/custom_framework.py)
+is a complete hand-written workflow doing all three, including the
+[session error](#session-errors) mapping a tool activity needs.
+
 #### dapr-agents `DurableAgent`
 
 A `DurableAgent` (dapr-agents 1.2.0 or later) runs its own tool activities, so
@@ -320,6 +385,28 @@ raises `SessionConfigurationError` for an `MCPClient` with
 `persistent_connections=True`, so runs never share an MCP session. The headers go
 on every HTTP request a tool call makes (MCP servers over HTTP, `DaprHTTPClient`, and
 any tool that reads `get_tool_call_headers()`), so reach each one through the sidecar.
+
+Start the run on the user's behalf through an `AgentRunner` whose workflow client
+carries the start interceptor, inside `acting_as`:
+
+```python
+from dapr_agents import AgentRunner
+
+from diagrid.identity import acting_as
+from diagrid.identity.start import workflow_client
+
+runner = AgentRunner(wf_client=workflow_client())
+with acting_as(user_token):
+    await runner.run(agent, {"task": "..."})
+```
+
+The runner's client makes the start, so `StartInstance` carries the user's token and
+none of the runner's other calls do. The agent's own workflow client, which schedules
+workflow-backed tool runs and answers approvals, needs no interceptor: it never
+starts the user's run. Open the block around the run only: a `subscribe()` or
+`serve()` called inside it could start later runs as that user.
+[`examples/durable_agent_identity`](https://github.com/diagridio/python-ai/tree/main/examples/durable_agent_identity)
+wires the whole thing.
 
 A refused session is not mapped to a non-retryable failure here: `DurableAgent`
 runs the tool call itself, and dapr-agents 1.2.0 offers no hook to map its errors.

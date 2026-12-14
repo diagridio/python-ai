@@ -77,7 +77,7 @@ def _tool_call(name, arguments="{}"):
     }
 
 
-def _agent(tools, tool_call_headers):
+def _agent(tools, tool_call_headers, **options):
     from dapr_agents import DurableAgent
     from dapr_agents.llm.chat import ChatClientBase
 
@@ -106,6 +106,7 @@ def _agent(tools, tool_call_headers):
             llm=_NoLLM(),
             tools=tools,
             tool_call_headers=tool_call_headers,
+            **options,
         )
 
 
