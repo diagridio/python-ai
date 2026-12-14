@@ -3,6 +3,7 @@
 
 """MCP tool calls through a local fake sidecar that serves an MCP server."""
 
+import functools
 import json
 import socket
 import threading
@@ -12,11 +13,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import uvicorn
 from crewai import Agent
+from crewai.mcp.client import MCPClient
 from crewai.mcp.config import MCPServerHTTP, MCPServerSSE
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 from mcp.server.fastmcp import Context, FastMCP
 
+from diagrid.agent.crewai import mcp_session
 from diagrid.agent.crewai.mcp_session import SessionMCPTool, resolve_session_mcp_tools
 from diagrid.agent.crewai.models import ExecuteToolInput, ExecuteToolOutput, ToolCall
 from diagrid.agent.crewai.workflow import (
@@ -43,6 +46,20 @@ SSE_MESSAGES_PREFIX = "/messages/"
 # Servers that refuse a caller with no user.
 USER_PATHS = ("/user-mcp", "/user-sse")
 REDIRECT_PREFIX = "/redirect"
+# Service invocation: the sidecar strips the prefix and calls the app.  A
+# stock FastMCP server names /messages/, at the sidecar's root; the rooted app
+# is served with root_path set, so it names its endpoint under the prefix.
+INVOKE_PREFIX = "/v1.0/invoke/"
+STOCK_APP, ROOTED_APP = "stock", "rooted"
+
+
+def _invoked(scope):
+    """*scope* as the invoked app sees it, or ``None`` if not service invocation."""
+    if not scope["path"].startswith(INVOKE_PREFIX):
+        return None
+    app_id, _, rest = scope["path"].removeprefix(INVOKE_PREFIX).partition("/method")
+    root = f"{INVOKE_PREFIX}{app_id}/method" if app_id == ROOTED_APP else ""
+    return {**scope, "path": rest, "raw_path": rest.encode(), "root_path": root}
 
 
 def _whoami(ctx: Context) -> str:
@@ -65,6 +82,7 @@ def _fake_sidecar(off_origin_hits):
 
     async def app(scope, receive, send):
         if scope["type"] == "http":
+            scope = _invoked(scope) or scope
             headers = dict(scope["headers"])
             grant = headers.get(SESSION_HEADER.encode())
             if headers.get(b"host", b"").startswith(OTHER_HOST.encode()):
@@ -283,3 +301,50 @@ def test_user_server_lists_tools_only_as_the_user(
         (tool,) = resolve_session_mcp_tools(agent)
         seen = json.loads(tool._run())
     assert seen[SESSION_HEADER] == "grant-u"
+
+
+def _invoked_sse_tool(sidecar_url, monkeypatch, app_id):
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    # Shorten CrewAI's 30-second MCP timeout, which ends a misrouted call.
+    monkeypatch.setattr(
+        mcp_session, "MCPClient", functools.partial(MCPClient, connect_timeout=2)
+    )
+    native = MCPNativeTool(
+        client_factory=lambda: pytest.fail("the shared client factory was used"),
+        tool_name="whoami",
+        tool_schema={"description": "who am I"},
+        server_name="fake",
+    )
+    url = f"{sidecar_url}{INVOKE_PREFIX}{app_id}/method{SSE_PATH}"
+    clear_tool_registry()
+    register_tool("whoami", SessionMCPTool(native, MCPServerSSE(url=url)))
+
+
+@pytest.fixture
+def invoked_registry():
+    yield
+    clear_tool_registry()
+
+
+def test_sse_endpoint_under_the_invoked_method_is_called(
+    sidecar_url, monkeypatch, invoked_registry
+):
+    _invoked_sse_tool(sidecar_url, monkeypatch, ROOTED_APP)
+    seen = _call(SessionCtx("grant-a", "exec-a"))
+    assert seen[SESSION_HEADER] == "grant-a"
+
+
+def test_sse_endpoint_outside_the_invoked_method_fails_clearly(
+    sidecar_url, monkeypatch, invoked_registry, caplog
+):
+    _invoked_sse_tool(sidecar_url, monkeypatch, STOCK_APP)
+    payload = ExecuteToolInput(
+        tool_call=ToolCall(id="c1", name="whoami", args={}),
+        agent_role="r",
+        session_id="s",
+    ).to_dict()
+    output = execute_tool_activity(SessionCtx("grant-a", "exec-a"), payload)
+    error = ExecuteToolOutput.from_dict(output).tool_result.error
+    prefix = f"{INVOKE_PREFIX}{STOCK_APP}/method/"
+    assert error and SSE_MESSAGES_PREFIX in error and prefix in error, error
+    assert any(SSE_MESSAGES_PREFIX in r.getMessage() for r in caplog.records)
