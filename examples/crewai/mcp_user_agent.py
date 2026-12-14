@@ -29,7 +29,7 @@ Run with:
 import asyncio
 import os
 import sys
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 from crewai import Agent, Task
@@ -42,6 +42,7 @@ DEFAULT_SIDECAR_HOST = "127.0.0.1"
 DEFAULT_SIDECAR_PORT = "3500"
 DEFAULT_MCP_SERVER_NAME = "langgraph-tools"
 MCP_PATH = "/mcp"
+DEFAULT_PORTS = {"http": 80, "https": 443}
 USER_TOKEN_ENV = "USER_TOKEN"
 
 
@@ -60,9 +61,14 @@ def _mcp_url() -> str:
     return f"{_sidecar_url()}/v1.0/diagrid/mcp/{name}{MCP_PATH}"
 
 
-def _origin(url: str) -> Tuple[str, str]:
+def _origin(url: str) -> Tuple[str, str, Optional[int]]:
+    """*url*'s scheme, host and port, so equivalent spellings compare equal.
+
+    ``https://Sidecar`` and ``https://sidecar:443`` are the same origin.
+    """
     parts = urlsplit(url)
-    return parts.scheme.lower(), parts.netloc.lower()
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname or "", parts.port or DEFAULT_PORTS.get(scheme)
 
 
 def _extra_headers(url: str) -> Dict[str, str]:
