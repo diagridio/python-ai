@@ -99,7 +99,8 @@ class TestSseTransport(_RunnerTestCase, unittest.IsolatedAsyncioTestCase):
             mock.patch.object(runner, "run_async", silent),
             mock.patch.object(stream_module, "SSE_KEEPALIVE_SECONDS", 0.01),
         ):
-            response = await route.endpoint({"task": "hi", "stream": True})
+            # No oauth, so the endpoint never reads the HTTP request.
+            response = await route.endpoint({"task": "hi", "stream": True}, None)
 
             async def consume() -> None:
                 async for frame in response.body_iterator:

@@ -110,7 +110,7 @@ class TestDisconnect(_PublishCase):
     async def test_client_leaves_at_the_terminal_frame(self):
         runner, _ = self._setup("pub-end")
         self.release.set()
-        response = await self.route.endpoint({"task": "hi", "stream": True})
+        response = await self.route.endpoint({"task": "hi", "stream": True}, None)
         body = response.body_iterator
         async for frame in body:
             if "event: workflow_completed" in frame:
@@ -122,7 +122,7 @@ class TestDisconnect(_PublishCase):
 
     async def test_client_leaves_mid_run_and_the_run_still_publishes(self):
         runner, _ = self._setup("pub-mid")
-        response = await self.route.endpoint({"task": "hi", "stream": True})
+        response = await self.route.endpoint({"task": "hi", "stream": True}, None)
         body = response.body_iterator
         self.assertIn("event: workflow_started", await body.__anext__())
         self.assertIn("event: custom", await body.__anext__())
@@ -142,7 +142,7 @@ class TestDisconnect(_PublishCase):
     async def test_a_client_that_stays_causes_exactly_one_publish(self):
         runner, _ = self._setup("pub-stay")
         self.release.set()
-        response = await self.route.endpoint({"task": "hi", "stream": True})
+        response = await self.route.endpoint({"task": "hi", "stream": True}, None)
         frames = [frame async for frame in response.body_iterator]
         self.assertIn("event: workflow_completed", frames[-1])
         await self._published()
@@ -222,7 +222,7 @@ class TestDetachedPumpIsKeptAlive(_RunnerTestCase, unittest.IsolatedAsyncioTestC
             if getattr(r, "path", "") == "/agent/run" and "POST" in r.methods
         )
         with mock.patch.object(runner, "run_async", run_async):
-            response = await route.endpoint({"task": "hi", "stream": True})
+            response = await route.endpoint({"task": "hi", "stream": True}, None)
             body = response.body_iterator
             await body.__anext__()  # workflow_started
             await body.aclose()  # the client leaves; the pump carries on alone
