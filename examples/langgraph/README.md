@@ -59,7 +59,7 @@ uv sync --all-packages --extra langgraph --extra identity
    diagrid mcpserver access user-identity require langgraph-tools --project <project>
    ```
 
-   `<server URL>` is the server's base URL: the agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`, and the sidecar forwards the `/mcp` path to it. Set `MCP_SERVER_NAME` if you register it under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session and `dapr-api-token` go nowhere else.
+   `<server URL>` is the server's base URL: the agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`, and the sidecar forwards the `/mcp` path to it. Set `MCP_SERVER_NAME` if you register it under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session and `dapr-api-token` go nowhere else. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
 
 2. Get the user's access token (not an ID token) from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
 

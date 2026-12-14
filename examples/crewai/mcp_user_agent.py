@@ -69,7 +69,8 @@ def _extra_headers(url: str) -> Dict[str, str]:
     """``dapr-api-token`` when set, which a hosted sidecar requires.
 
     Only for a URL on the sidecar: unlike the session headers, the CrewAI
-    integration does not strip it from a request to any other host.
+    integration does not strip it from a request to any other host, and it
+    follows a redirect off the sidecar.
     """
     token = os.environ.get("DAPR_API_TOKEN")
     if not token or _origin(url) != _origin(_sidecar_url()):
