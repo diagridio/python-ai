@@ -61,14 +61,26 @@ def _mcp_url() -> str:
     return f"{_sidecar_url()}/v1.0/diagrid/mcp/{name}{MCP_PATH}"
 
 
-def _origin(url: str) -> Tuple[str, str, Optional[int]]:
-    """*url*'s scheme, host and port, so equivalent spellings compare equal.
+def _origin(url: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    """``url``'s scheme, host and port, or ``None`` without a host or with a bad port.
 
-    ``https://Sidecar`` and ``https://sidecar:443`` are the same origin.
+    Host case and a default port are normalised, so ``https://Sidecar`` and
+    ``https://sidecar:443`` match.  Anything else must match exactly:
+    ``localhost`` does not match ``127.0.0.1``.
     """
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     scheme = parts.scheme.lower()
-    return scheme, parts.hostname or "", parts.port or DEFAULT_PORTS.get(scheme)
+    if not parts.hostname:
+        return None
+    return (
+        scheme,
+        parts.hostname,
+        port if port is not None else DEFAULT_PORTS.get(scheme),
+    )
 
 
 def _extra_headers(url: str) -> Dict[str, str]:
@@ -79,7 +91,8 @@ def _extra_headers(url: str) -> Dict[str, str]:
     follows a redirect off the sidecar.
     """
     token = os.environ.get("DAPR_API_TOKEN")
-    if not token or _origin(url) != _origin(_sidecar_url()):
+    origin = _origin(url)
+    if not token or origin is None or origin != _origin(_sidecar_url()):
         return {}
     return {"dapr-api-token": token}
 
