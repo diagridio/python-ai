@@ -17,19 +17,23 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Generator,
     Iterable,
     List,
     Optional,
     Set,
     Tuple,
+    TypeVar,
     Union,
+    cast,
 )
 
 from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     RetryPolicy,
+    TaskFailedError,
     when_all,
 )
 
@@ -44,6 +48,13 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from langgraph.runtime import Runtime
 from langgraph.errors import GraphInterrupt, ParentCommand
 from langgraph.types import Command, Overwrite, Send
+
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    map_session_error,
+    with_workflow_session,
+)
 
 try:
     from langgraph.runtime import ExecutionInfo
@@ -724,14 +735,17 @@ def _run_step(
         [*nodes, *[send_key(t["node"], slot) for slot, t in enumerate(sends)]]
     )
     publish_run_status(run)
-    outputs = yield from _run_nodes(run, nodes, sends, step)
-    outputs = yield from settle_interrupts(
-        run,
-        outputs,
-        step,
-        lambda resumes: _rerun_nodes(run, nodes, sends, step, resumes),
-        publish_run_status,
-    )
+    try:
+        outputs = yield from _run_nodes(run, nodes, sends, step)
+        outputs = yield from settle_interrupts(
+            run,
+            outputs,
+            step,
+            lambda resumes: _rerun_nodes(run, nodes, sends, step, resumes),
+            publish_run_status,
+        )
+    except _SessionRefused as refused:
+        return [], [], str(refused)
     record_attempts(run.attempts, step, run.executed[-1], outputs)
     failed = next((o for o in outputs if o.error), None)
     if failed:
@@ -932,8 +946,42 @@ def _call_node(
     if run.node_activities_by_name:
         activity = node_activity_name(node_name)
     return run.ctx.call_activity(
-        activity, input=node_input.to_dict(), retry_policy=run.retry_policy
+        activity,
+        input=node_input.to_dict(),
+        retry_policy=run.retry_policy,
+        propagation=SESSION_PROPAGATION,
     )
+
+
+class _SessionRefused(Exception):
+    """A node's activity was refused the run's workflow session.
+
+    Its message is the error the run ends with.
+    """
+
+
+def _await_nodes(
+    names: List[str], node_tasks: List[Any]
+) -> Generator[Any, Any, List[Any]]:
+    """Wait for a step's node activities; raise :class:`_SessionRefused` for a refused one."""
+    try:
+        return (yield when_all(node_tasks))
+    except TaskFailedError as exc:
+        tool_error = _session_tool_error(exc)
+        if tool_error is None:
+            raise
+        # when_all fails with the first failed task's own exception, so
+        # the task that raised it names the refused node.
+        failed_node = next(
+            (
+                name
+                for name, node_task in zip(names, node_tasks)
+                if node_task.is_failed and node_task.get_exception() is exc
+            ),
+            None,
+        )
+        prefix = f"Node '{failed_node}' failed" if failed_node else "Node failed"
+        raise _SessionRefused(f"{prefix}: {tool_error}") from None
 
 
 def _run_nodes(
@@ -943,11 +991,11 @@ def _run_nodes(
     step: int,
 ) -> Generator[Any, Any, List[ExecuteNodeOutput]]:
     """Run the nodes and ``Send`` tasks of one step in parallel, each as an activity."""
-    node_tasks = [
-        _call_node(run, name, send, step)
-        for name, send in _invocations(nodes_to_execute, sends)
-    ]
-    task_results = yield when_all(node_tasks)
+    invocations = _invocations(nodes_to_execute, sends)
+    node_tasks = [_call_node(run, name, send, step) for name, send in invocations]
+    task_results = yield from _await_nodes(
+        [name for name, _ in invocations], node_tasks
+    )
     return [ExecuteNodeOutput.from_dict(result) for result in task_results]
 
 
@@ -964,7 +1012,9 @@ def _rerun_nodes(
     node_tasks = [
         _call_node(run, *invocations[i], step, resume=resumes[i]) for i in positions
     ]
-    task_results = yield when_all(node_tasks)
+    task_results = yield from _await_nodes(
+        [invocations[i][0] for i in positions], node_tasks
+    )
     return {
         i: ExecuteNodeOutput.from_dict(result)
         for i, result in zip(positions, task_results)
@@ -1066,17 +1116,117 @@ def _follow_edge(
     publish_run_status(run)
     # By name, so the runner's own activity (the one that knows its stream
     # registry) runs, not the module-level function.
-    cond_result = yield run.ctx.call_activity(
-        CONDITION_ACTIVITY,
-        input=cond_input.to_dict(),
-        retry_policy=run.retry_policy,
-    )
+    try:
+        cond_result = yield run.ctx.call_activity(
+            CONDITION_ACTIVITY,
+            input=cond_input.to_dict(),
+            retry_policy=run.retry_policy,
+            propagation=SESSION_PROPAGATION,
+        )
+    except TaskFailedError as exc:
+        tool_error = _session_tool_error(exc)
+        if tool_error is None:
+            raise
+        cond_result = EvaluateConditionOutput(error=tool_error).to_dict()
     output = EvaluateConditionOutput.from_dict(cond_result)
     record_attempts(run.attempts, step, [_branch_key(cond_input)], [output])
     if output.error:
         return output.error
     found.add_nodes(output.next_nodes)
     found.sends.extend(output.sends)
+    return None
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
+    """The :class:`WorkflowSessionError` behind *error*, if there is one.
+
+    A tool's HTTP client may raise it from deep inside an MCP session, where
+    it ends up as the cause or context of another exception, or inside an
+    exception group (anyio task groups wrap errors that way).
+    """
+    pending: List[BaseException] = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, WorkflowSessionError):
+            return current
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return None
+
+
+def _fail_fast_on_session_error(fn: _F) -> _F:
+    """Turn a refused workflow session into a non-retryable activity failure.
+
+    Retrying cannot fix a refused session, so the activity fails without
+    retries, with the model-visible tool error from
+    :func:`diagrid.identity.workflow.map_session_error` as its message.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(ctx: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(ctx, *args, **kwargs)
+        except Exception as exc:
+            session_error = _find_session_error(exc)
+            if session_error is None:
+                raise
+            mapped = map_session_error(session_error)
+            logger.warning("Activity failed without retry: %s", mapped.tool_error)
+            raise mapped.activity_failure from None
+
+    return cast(_F, wrapper)
+
+
+# dapr's error type for a failure that skips the retry policy.
+_NON_RETRYABLE_ERROR_TYPE = "NonRetryableError"
+
+
+def _session_error_types() -> Set[type]:
+    """:class:`WorkflowSessionError` and every subclass of it, at any depth."""
+    found: Set[type] = set()
+    pending: List[type] = [WorkflowSessionError]
+    while pending:
+        error_type = pending.pop()
+        found.add(error_type)
+        pending.extend(error_type.__subclasses__())
+    return found
+
+
+def _session_tool_errors() -> FrozenSet[str]:
+    """The tool errors map_session_error can produce.
+
+    They are fixed text, so a non-retryable activity failure carrying one of
+    them was refused its session.  Built on each call, so a subclass defined
+    after this module loads is recognised too.
+    """
+    return frozenset(
+        map_session_error(error_type()).tool_error
+        for error_type in _session_error_types()
+    )
+
+
+def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
+    """The model-visible tool error a refused session failed the activity with.
+
+    ``None`` when *failure* is anything else, so the workflow fails as before.
+    """
+    details = failure.details
+    if details.error_type != _NON_RETRYABLE_ERROR_TYPE:
+        return None
+    message = details.message
+    if message in _session_tool_errors():
+        return message
     return None
 
 
@@ -1520,6 +1670,8 @@ def _node_output(call: _NodeCall, result: Any) -> Dict[str, Any]:
     ).to_dict()
 
 
+@with_workflow_session
+@_fail_fast_on_session_error
 def execute_node_activity(
     ctx: WorkflowActivityContext,
     input_data: Dict[str, Any],
@@ -1534,6 +1686,12 @@ def execute_node_activity(
     ``stream_transport`` gives this execution (``stream_registry`` stands for
     the in-process transport over it; default the module's registry). An
     exception propagates, so Dapr retries the activity.
+
+    Runs under the run's workflow session, so a tool call made through
+    :class:`diagrid.identity.auth.DiagridIdentityAuth` acts as the user who
+    started the run, and as nobody when no user did.  A refused session
+    (:class:`diagrid.identity.errors.WorkflowSessionError`) fails the activity
+    without retries.
     """
     node_input = ExecuteNodeInput.from_dict(input_data)
     node_name = node_input.node_name
@@ -1716,6 +1874,8 @@ def _call_condition(
     return result
 
 
+@with_workflow_session
+@_fail_fast_on_session_error
 def evaluate_condition_activity(
     ctx: WorkflowActivityContext,
     input_data: Dict[str, Any],
@@ -1727,6 +1887,9 @@ def evaluate_condition_activity(
 
     A streamed run's chunks go to the writer ``stream_transport`` gives this
     execution (see :func:`execute_node_activity`).
+
+    Runs under the run's workflow session like :func:`execute_node_activity`,
+    and a refused session likewise fails it without retries.
     """
     cond_input = EvaluateConditionInput.from_dict(input_data)
     writer = activity_writer(
