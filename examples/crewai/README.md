@@ -52,21 +52,42 @@ On the second run you should see `TEST PASSED: Crash recovery worked!` confirmin
 
 ### MCP Tool as the User
 
-`mcp_user_agent.py` serves an agent whose `mcps` list holds an `MCPServerHTTP` for another app, `$MCP_APP_ID` (default `user-mcp`), reached through this app's sidecar with service invocation. It needs the `identity` extra (`uv sync --all-packages --extra crewai --extra identity`).
+`mcp_user_agent.py` runs an agent whose `mcps` list holds an `MCPServerHTTP` for the MCP server from the LangGraph example, `../langgraph/mcp_server.py`, and asks it to call `whoami` as the user who started the run. Run it with `diagrid dev run` against a Catalyst project: a plain `dapr run` sidecar neither verifies users nor grants workflow sessions. It needs the `identity` extra as well:
 
 ```bash
-cd examples/crewai
-dapr run --app-id crewai-mcp-agent --app-port 5001 --resources-path ./resources -- python3 mcp_user_agent.py
+uv sync --all-packages --extra crewai --extra identity
 ```
 
-Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, so an MCP server that requires a user sees who the run acts for. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client.
+1. Serve and register the server as in the LangGraph example's [MCP Tools Example](../langgraph/README.md#mcp-tools-example), then let this agent call its tools. If you have not registered it yet, also require a user on every call, so the sidecar refuses a call that carries none:
 
+   ```bash
+   diagrid mcpserver access grant langgraph-tools --project <project> --caller crewai-mcp-agent --allow-tools add,shout,whoami
+   diagrid mcpserver access user-identity require langgraph-tools --project <project>
+   ```
+
+   The agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`. Set `MCP_SERVER_NAME` if you registered the server under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: session headers go nowhere else.
+
+2. Get a user token from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
+
+3. Start the agent with that token in `USER_TOKEN`. It exits with an error if `USER_TOKEN` is unset.
+
+   ```bash
+   cd examples/crewai
+   USER_TOKEN=$(diagrid auth print-access-token) diagrid dev run --id crewai-mcp-agent -- python3 mcp_user_agent.py
+   ```
+
+It worked when the output reports the token's user, for example `sub=<your user> iss=<issuer>`. With `user-identity require` set, a run with no user gets no tools from the server, and a tool call the sidecar refuses reaches the model as the tool's error.
+
+How it works:
+
+- `main()` runs the agent inside `acting_as(token)` from `diagrid.identity`. The runner's workflow client sends the token to the sidecar with the run's start, never in the workflow input, and the sidecar grants the run that user's session.
+- Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, and the sidecar forwards the user to the server in `X-Diagrid-User-Token`. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
 - A run with no user sends neither header.
 - When the sidecar refuses the run's session, the activity fails without a retry and the model sees why as the tool's error. Any other 401 or 403 is an ordinary tool failure.
 - Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none, and neither does a redirect off the sidecar.
-- Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, so the model sees the tools the server shows that user. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
+- Only `MCPServerHTTP` entries in `mcps` are used. Their tools are listed in `call_llm_activity`, also under the run's session, never at startup, so the model sees the tools the server shows that user, and a server that requires a user needs no user-less listing. A server that refuses the listing, as one that requires a user does for a run without one, adds no tools to that run.
 - A run lists once per replica, on its first LLM call, and reuses that listing for later turns; a tool call is listed again only when it names a tool the stored listing lacks. `cache_tools_list` is ignored, because CrewAI's cache is keyed by URL alone and would show one user's tools to another.
-- A run can call only tools its own listing showed, never one another run's listing registered on the same replica. The listing is not an access check, though: the MCP server must still authorize every tool call itself.
+- A run can call only tools its own listing showed, never one another run's listing registered on the same replica. The listing is not an access check, though: the MCP server must still authorize every tool call itself, and `whoami` decodes the forwarded token without checking its signature, for the demo only.
 
 ## What It Does
 

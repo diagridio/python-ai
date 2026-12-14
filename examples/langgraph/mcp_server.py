@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 
 """
-A small MCP server for the LangGraph MCP example.
+A small MCP server for the LangGraph and CrewAI MCP examples.
 
 Serves three tools over streamable HTTP at ``/mcp``, on ``$APP_PORT`` (default
 8000).  Register it with the project as an MCP server, and the agent reaches it
