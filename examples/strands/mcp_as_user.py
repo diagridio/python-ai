@@ -31,7 +31,9 @@ MCP_SERVER, MCP_PATH = env("MCP_SERVER", "identity-tools"), env("MCP_PATH", "/mc
 MCP_URL = f"{SIDECAR}/v1.0/diagrid/mcp/{MCP_SERVER}{MCP_PATH}"
 HEADERS = {"dapr-api-token": env("DAPR_API_TOKEN", "")} if env("DAPR_API_TOKEN") else {}
 # A run starts as its caller only when the identity provider's issuer is pinned.
-# Pin its audience too, or a token it issued for any other app is accepted.
+# Its audience is required then, or a token it issued for any other app is accepted.
+if env("OAUTH_ISSUER") and not env("OAUTH_AUDIENCE"):
+    raise SystemExit("OAUTH_AUDIENCE is required when OAUTH_ISSUER is set")
 OAUTH = OAuthConfig(
     issuer=env("OAUTH_ISSUER"),
     audience=env("OAUTH_AUDIENCE"),
@@ -65,9 +67,9 @@ def _list_tools_once() -> None:
     if not _tools_listed:
         with mcp_client_factory(DiagridIdentityAuth()) as client:
             agent.tool_registry.process_tools(client.list_tools_sync())
-        _tools_listed = True
         # Start the worker only now: a run it resumes after a restart needs the tools.
         durable.start()
+        _tools_listed = True
 
 
 def ask(request: Request) -> JSONResponse:

@@ -55,10 +55,10 @@ MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
    the sidecar at `<sidecar>/v1.0/diagrid/mcp/$MCP_SERVER$MCP_PATH`.
 2. Set `OAUTH_ISSUER`, and `OAUTH_JWKS_URI` when the keys are not at
    `$OAUTH_ISSUER/jwks.json`, to the identity provider the project federates,
-   and `OAUTH_AUDIENCE` to the audience its tokens for this app carry. Without
-   the audience, a token the provider issued for any other app is accepted. A
-   run starts as its caller only when that issuer is pinned; otherwise it starts
-   with no user.
+   and `OAUTH_AUDIENCE` to the `aud` claim it issues for this app. The app
+   refuses to start with the issuer but no audience, which would accept a token
+   the provider issued for any other app. A run starts as its caller only when
+   that issuer is pinned; otherwise it starts with no user.
 3. After `uv sync --all-packages --extra strands --extra identity`, start the app:
 
    ```bash
@@ -66,9 +66,11 @@ MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
    ```
 
 4. Call the app directly, not through the sidecar, with the user's identity
-   provider access token. The sidecar's inbound token exchange would replace it
-   with a dataplane token, which the pinned issuer rejects. A call with no user
-   gets 401.
+   provider access token (not an ID token). The sidecar's inbound token exchange
+   would replace it with a dataplane token, which the pinned issuer rejects. A
+   call with no user gets 401. The app listens on loopback only, so the token
+   never leaves the machine over plain http; put TLS in front of it before
+   exposing it anywhere else.
 
    ```bash
    curl -H "X-Diagrid-User-Token: <access token>" "http://127.0.0.1:8080/ask?task=Who+am+I"
@@ -85,10 +87,11 @@ tool's error.
 The first request lists the tools as its caller, because the server refuses a
 listing with no user, and only then starts the agent's workflow worker with
 `durable.start()`, so a run the worker resumes after a restart finds the tools.
+Until that first request, a restarted app resumes no runs.
 Later callers reuse that list, and each of their tool calls is still authorized
 as their own run's user. A `DurableAgent` is a single conversation, so the
-example runs one request at a time and clears `agent.messages` before each run, so one caller never sees another's
-turns.
+example runs one request at a time and clears `agent.messages` before each run,
+so one caller never sees another's turns.
 
 ### Crash Recovery Test
 
