@@ -227,12 +227,12 @@ def _stream_modes(query: Any, default: Any) -> Any:
     return modes
 
 
-def add_reconnect_route(app: Any, runner: Any) -> None:
-    """Register ``GET /agent/run/{workflow_id}/stream`` on ``app``."""
+def add_reconnect_route(app: Any, runner: Any, prefix: str = "/agent") -> None:
+    """Register ``GET {prefix}/run/{workflow_id}/stream`` on ``app``."""
     from fastapi import HTTPException, Request
     from fastapi.responses import StreamingResponse
 
-    @app.get("/agent/run/{workflow_id}/stream")
+    @app.get(f"{prefix}/run/{{workflow_id}}/stream")
     async def stream_run(workflow_id: str, request: Request) -> Any:
         await runner._authorize_run(request, workflow_id)
         try:

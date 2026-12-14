@@ -217,12 +217,12 @@ async def _after(first: Any, rest: AsyncIterator[Any]) -> AsyncIterator[Any]:
         yield item
 
 
-def add_resume_route(app: Any, runner: Any) -> None:
-    """Register ``POST /agent/run/{workflow_id}/resume`` on ``app``."""
+def add_resume_route(app: Any, runner: Any, prefix: str = "/agent") -> None:
+    """Register ``POST {prefix}/run/{workflow_id}/resume`` on ``app``."""
     from fastapi import HTTPException, Request
     from fastapi.responses import StreamingResponse
 
-    @app.post("/agent/run/{workflow_id}/resume")
+    @app.post(f"{prefix}/run/{{workflow_id}}/resume")
     async def resume_run(workflow_id: str, request: Request) -> Any:
         await runner._authorize_run(request, workflow_id)
         try:

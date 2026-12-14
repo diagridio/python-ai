@@ -11,7 +11,7 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from importlib import metadata
 from typing import (
     TYPE_CHECKING,
@@ -19,6 +19,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    ContextManager,
     Optional,
     Tuple,
     Union,
@@ -32,12 +33,17 @@ from diagrid.agent.core.metadata.mixins import AgentRegistryMixin
 from diagrid.agent.core.observability import resolve_observability_config
 from diagrid.agent.core.workflow.naming import build_workflow_name
 from diagrid.agent.core.workflow.stream import frame_sse
+from diagrid.identity.errors import UserTokenErrorCodes, UserTokenRejectedError
+from diagrid.identity.start import workflow_client
 
 # ``diagrid-core`` ships the reporter. This distribution only pins
 # ``diagrid-core>=0.1.0`` (through ``diagrid-cli``), so an application holding
 # an older ``diagrid-core`` must keep working: fall back to a no-op.
 if TYPE_CHECKING:
+    from fastapi import FastAPI
+
     from diagrid.core.analytics import Sink
+    from diagrid.identity import OAuthConfig
 
 try:
     from diagrid.core.analytics import report_usage
@@ -58,6 +64,36 @@ RunAuthorizer = Callable[[Any, str], Union[bool, Awaitable[bool]]]
 # The environment variable that sets whether this process executes workflows.
 # Its values are documented on ``BaseWorkflowRunner``.
 WORKER_ENV = "AGENT_WORKER"
+
+
+# HTTP status for a start refused for its user token.  A token the caller can
+# fix by signing in again is 401; anything else about the token is 403.
+_REAUTHENTICATE_CODES = frozenset(
+    {
+        "UNAUTHENTICATED",
+        UserTokenErrorCodes.SIGN_IN_REQUIRED,
+        UserTokenErrorCodes.STALE,
+        UserTokenErrorCodes.MISSING,
+    }
+)
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+# The pub/sub response status that tells the sidecar not to redeliver.
+_PUBSUB_DROP = "DROP"
+_SERVE_DEPENDENCIES_MESSAGE = (
+    "fastapi and uvicorn are required for serve(). "
+    "Install them with: pip install fastapi uvicorn[standard]"
+)
+
+
+async def _within(
+    block: Callable[[], ContextManager[None]],
+    events: AsyncIterator[Tuple[str, Any]],
+) -> AsyncIterator[Tuple[str, Any]]:
+    """Yield ``events`` with ``block()`` open around their iteration."""
+    with block():
+        async for event in events:
+            yield event
 
 
 def _is_worker_from_env() -> bool:
@@ -301,6 +337,12 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         same agent code, because the front end schedules the workflow by
         the name the runner registers.
 
+    Starting runs as a user:
+        Runs started inside :func:`diagrid.identity.acting_as` start as that
+        user, and ``serve(oauth=...)`` starts each request's run as its
+        verified caller. ``require_user=True`` refuses a start with no user
+        instead.
+
     Subclasses must implement:
         - ``_setup_telemetry(app)`` — framework-specific OTEL setup
         - ``_build_serve_workflow_input(request)`` — map HTTP request to
@@ -318,6 +360,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         port: Optional[str] = None,
         max_iterations: int = 25,
         state_store: Any = None,
+        require_user: bool = False,
     ) -> None:
         # Initialize SignalMixin state (shutdown event, captured loop, etc.)
         # so graceful shutdown on SIGINT/SIGTERM is available.
@@ -337,6 +380,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         self._max_iterations = max_iterations
         self._state_store = state_store
         self._worker = _is_worker_from_env()
+        self._require_user = require_user
         # Subclasses register their workflow and activities on the runtime
         # whether or not this process is a worker: registering opens no
         # connection, and it sets the workflow name the client schedules by.
@@ -395,6 +439,17 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     # ------------------------------------------------------------------
 
     @property
+    def require_user(self) -> bool:
+        """Whether a run may only start as a user. Set it before ``start()``."""
+        return self._require_user
+
+    @require_user.setter
+    def require_user(self, value: bool) -> None:
+        if self._started:
+            raise RuntimeError("Set require_user before start().")
+        self._require_user = value
+
+    @property
     def is_worker(self) -> bool:
         """Whether this process executes workflows: false only for ``AGENT_WORKER=false`` or ``0``."""
         return self._worker
@@ -407,9 +462,17 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         if self._started:
             return
 
+        # Built first: it refuses require_user on a dapr without interceptors,
+        # and that must not leave the runtime running.
+        client = workflow_client(
+            DaprWorkflowClient,
+            require_user=self._require_user,
+            host=self._host,
+            port=self._port,
+        )
         if self._worker:
             self._workflow_runtime.start()
-        self._workflow_client = DaprWorkflowClient(host=self._host, port=self._port)
+        self._workflow_client = client
         self._started = True
         logger.info(
             "Dapr Workflow %s started",
@@ -660,14 +723,29 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 data = {"task": json.dumps(data) if data else ""}
 
             logger.info("Received event on topic=%s", subscribe_topic)
-            return await run_and_collect(data)  # type: ignore[no-any-return]
+            try:
+                return await run_and_collect(data)  # type: ignore[no-any-return]
+            except UserTokenRejectedError as err:
+                # Redelivery cannot add a user to the event, so drop it
+                # rather than have the sidecar retry it forever.
+                logger.warning(
+                    "Dropped event on topic=%s: %s", subscribe_topic, err.code
+                )
+                return {"status": _PUBSUB_DROP}
 
     def _stream_response(
         self,
         request: dict,  # type: ignore[type-arg]
         on_result: Optional[Callable[[dict], None]],  # type: ignore[type-arg]
+        acting_as: Optional[Callable[[], ContextManager[None]]] = None,
     ) -> Any:
-        """The SSE response of a ``POST /agent/run`` with ``"stream": true``."""
+        """The SSE response of a ``POST /agent/run`` with ``"stream": true``.
+
+        ``acting_as`` opens the block the run starts in (see
+        ``serve(oauth=...)``). The run starts while the response is streamed,
+        after the handler has returned, so the block is opened around the
+        stream itself.
+        """
         from fastapi import HTTPException
         from fastapi.responses import StreamingResponse
 
@@ -680,8 +758,11 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         session_id = request.get(
             "session_id", request.get("thread_id", uuid.uuid4().hex)
         )
+        events = self._serve_stream(request, session_id, on_result=on_result)
+        if acting_as is not None:
+            events = _within(acting_as, events)
         return StreamingResponse(
-            frame_sse(self._serve_stream(request, session_id, on_result=on_result)),
+            frame_sse(events),
             media_type="text/event-stream",
             # Without these an ingress or reverse proxy may buffer the stream
             # and hand the client its tokens in one batch.
@@ -697,6 +778,7 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         subscribe_topic: Optional[str] = None,
         publish_topic: Optional[str] = None,
         authorize: Optional[RunAuthorizer] = None,
+        oauth: Optional["OAuthConfig"] = None,
     ) -> None:
         """Start an HTTP server exposing /agent/run endpoints.
 
@@ -732,18 +814,59 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 falsy result answers ``403``. The runner has no notion of who
                 started a run, so without it those routes answer anyone who
                 knows a run's id.
+            oauth: Verify the caller on the ``/agent`` routes with
+                :class:`diagrid.identity.asgi.OAuthMiddleware`, and start
+                each run, streamed or not, as that caller. Needs
+                ``diagrid[identity]``. See
+                :func:`diagrid.identity.asgi.acting_as_verified_caller` for
+                which callers a run can start as. Runs started from pub/sub
+                events carry no caller, so they start with no user; with
+                ``require_user`` such an event is dropped.
         """
         try:
-            from fastapi import FastAPI, HTTPException, Request
             import uvicorn
         except ImportError:
-            raise ImportError(
-                "fastapi and uvicorn are required for serve(). "
-                "Install them with: pip install fastapi uvicorn[standard]"
-            )
+            raise ImportError(_SERVE_DEPENDENCIES_MESSAGE)
+
+        app = self._build_serve_app(
+            pubsub_name=pubsub_name,
+            subscribe_topic=subscribe_topic,
+            publish_topic=publish_topic,
+            authorize=authorize,
+            oauth=oauth,
+        )
+        uvicorn.run(app, host=host, port=port)
+
+    def _build_serve_app(
+        self,
+        *,
+        pubsub_name: Optional[str] = None,
+        subscribe_topic: Optional[str] = None,
+        publish_topic: Optional[str] = None,
+        authorize: Optional[RunAuthorizer] = None,
+        oauth: Optional["OAuthConfig"] = None,
+    ) -> "FastAPI":
+        """Build the FastAPI app ``serve()`` runs."""
+        try:
+            from fastapi import FastAPI, HTTPException, Request
+            from fastapi.responses import JSONResponse
+        except ImportError:
+            raise ImportError(_SERVE_DEPENDENCIES_MESSAGE)
 
         app = FastAPI(lifespan=self._serve_lifespan)
         self._run_authorizer = authorize
+
+        # With oauth, the /agent routes live on a mounted app of their own,
+        # so the middleware does not also refuse the sidecar's pub/sub calls.
+        agent_app = app
+        agent_prefix = "/agent"
+        if oauth is not None:
+            from diagrid.identity.asgi import OAuthMiddleware
+
+            agent_app = FastAPI()
+            agent_app.add_middleware(OAuthMiddleware, config=oauth)
+            app.mount(agent_prefix, agent_app)
+            agent_prefix = ""
 
         self._setup_telemetry()
         self._setup_serve_defaults()
@@ -772,19 +895,52 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         # Only a run that is published needs to outlive its client.
         on_result = publish
 
-        @app.post("/agent/run")
-        async def run_agent(request: dict) -> Any:  # type: ignore[type-arg]
+        def _acting_as_caller(http_request: Request) -> ContextManager[None]:
+            if oauth is None:
+                return nullcontext()
+            from diagrid.identity.asgi import acting_as_verified_caller
+
+            return acting_as_verified_caller(
+                http_request, oauth, required=runner_ref._require_user
+            )
+
+        @agent_app.post(f"{agent_prefix}/run")
+        async def run_agent(request: dict, http_request: Request) -> Any:  # type: ignore[type-arg]
             try:
                 self._validate_run_request(request)
             except ValueError as e:
                 raise HTTPException(status_code=422, detail=str(e))
-            # Only the JSON value true streams. Anything else ("false", an
-            # object) is a plain request whose "stream" key may be the graph's own.
-            if request.get("stream") is True and self._supports_serve_stream:
-                return self._stream_response(request, on_result)
-            return await _run_and_collect(request)
+            try:
+                # Only the JSON value true streams. Anything else ("false", an
+                # object) is a plain request whose "stream" key may be the
+                # graph's own.
+                if request.get("stream") is True and self._supports_serve_stream:
+                    if oauth is None:
+                        return self._stream_response(request, on_result)
+                    # Refuse a caller who cannot start the run before the
+                    # stream's 200 is committed.
+                    with _acting_as_caller(http_request):
+                        pass
+                    return self._stream_response(
+                        request,
+                        on_result,
+                        acting_as=lambda: _acting_as_caller(http_request),
+                    )
+                with _acting_as_caller(http_request):
+                    return await _run_and_collect(request)
+            except UserTokenRejectedError as err:
+                status = (
+                    _HTTP_UNAUTHORIZED
+                    if err.code in _REAUTHENTICATE_CODES
+                    else _HTTP_FORBIDDEN
+                )
+                return JSONResponse(
+                    status_code=status,
+                    content={"error": err.code, "message": str(err)},
+                    headers={"Cache-Control": "no-store"},
+                )
 
-        @app.get("/agent/run/{workflow_id}")
+        @agent_app.get(f"{agent_prefix}/run/{{workflow_id}}")
         async def get_status(workflow_id: str, request: Request) -> dict:  # type: ignore[type-arg]
             await self._authorize_run(request, workflow_id)
             # Off the loop: the state lookup is a blocking gRPC call.
@@ -798,8 +954,8 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
                 app, pubsub_name, subscribe_topic, _run_and_collect
             )
 
-        self._add_routes(app)
-        uvicorn.run(app, host=host, port=port)
+        self._add_routes(agent_app, agent_prefix)
+        return app
 
     # ------------------------------------------------------------------
     # Properties
@@ -844,10 +1000,12 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
     # ``"stream": true``).
     _supports_serve_stream = False
 
-    def _add_routes(self, app: Any) -> None:
+    def _add_routes(self, app: Any, prefix: str = "/agent") -> None:
         """Register a runner's own routes on the ``serve()`` app. Default: none.
 
-        A route that names a run calls :meth:`_authorize_run` first.
+        Each route's path starts with ``prefix`` (``""`` when ``serve(oauth=...)``
+        mounts the ``/agent`` routes on an app of their own). A route that
+        names a run calls :meth:`_authorize_run` first.
         """
         return None
 

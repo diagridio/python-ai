@@ -108,6 +108,8 @@ from .workflow import (
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
 
+    from diagrid.identity import OAuthConfig
+
 logger = logging.getLogger(__name__)
 
 _TRANSPORT_KEYS = ("stream", "stream_mode")
@@ -1247,6 +1249,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         publish_topic: Optional[str] = None,
         authorize: Optional[RunAuthorizer] = None,
         enable_resume_route: bool = False,
+        oauth: Optional["OAuthConfig"] = None,
     ) -> None:
         """Start an HTTP server exposing ``/agent/run``.
 
@@ -1266,7 +1269,9 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
 
         ``input_mapper`` maps the request dict to the graph's input.
         ``authorize(request, workflow_id)`` guards every route that names a
-        run (see the base runner's ``serve``).
+        run (see the base runner's ``serve``). ``oauth`` verifies the caller
+        and starts each run, streamed or not, as them (see the base runner's
+        ``serve``).
         """
         self._input_mapper = input_mapper
         self._enable_resume_route = enable_resume_route
@@ -1277,6 +1282,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             subscribe_topic=subscribe_topic,
             publish_topic=publish_topic,
             authorize=authorize,
+            oauth=oauth,
         )
 
     def _setup_telemetry(self) -> None:
@@ -1368,11 +1374,11 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
                 ),
             )
 
-    def _add_routes(self, app: Any) -> None:
+    def _add_routes(self, app: Any, prefix: str = "/agent") -> None:
         """Reconnect to a run's stream; resume a run paused by ``interrupt()``."""
-        add_reconnect_route(app, self)
+        add_reconnect_route(app, self, prefix)
         if getattr(self, "_enable_resume_route", False):
-            add_resume_route(app, self)
+            add_resume_route(app, self, prefix)
 
     def _request_to_input(
         self,

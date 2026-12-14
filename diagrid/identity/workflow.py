@@ -21,7 +21,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Optional, TypeVar, cast
+from typing import Any, Callable, Dict, Iterator, Optional, TypeVar, cast
 
 from dapr.ext.workflow import PropagationScope
 
@@ -35,6 +35,8 @@ from diagrid.identity.outbound import _current_user_token
 logger = logging.getLogger(__name__)
 
 SESSION_GRANT_TAG = "diagrid.io/session-grant"
+SESSION_HEADER = "x-diagrid-workflow-session"
+EXECUTION_HEADER = "x-diagrid-workflow-execution"
 PROPAGATION_SETTING = "DIAGRID_SESSION_PROPAGATION"
 _OWN_HISTORY = "own_history"
 
@@ -142,16 +144,31 @@ def session_from_activity(ctx: Any) -> Optional[WorkflowSession]:
         started = event.executionStarted
         if started.workflowInstance.instanceId not in ("", instance_id):
             continue
-        grant = started.tags.get(SESSION_GRANT_TAG, "")
-        if not grant:
-            return None
-        execution_id = started.workflowInstance.executionId.value
-        if execution_id:
-            return WorkflowSession(grant=grant, execution_id=execution_id)
-        _warn_missing_execution_id()
-        return None
+        return _session_from_start(
+            started.tags.get(SESSION_GRANT_TAG, ""),
+            started.workflowInstance.executionId.value,
+        )
     _warn_missing_start_event()
     return None
+
+
+def _session_from_start(grant: str, execution_id: str) -> Optional[WorkflowSession]:
+    """The session a run's start event names, or ``None``.
+
+    ``None`` when the start carries no grant, and also, after a one-time
+    warning, when it carries a grant but no execution ID.
+    """
+    if not grant:
+        return None
+    if execution_id:
+        return WorkflowSession(grant=grant, execution_id=execution_id)
+    _warn_missing_execution_id()
+    return None
+
+
+def _session_headers(session: WorkflowSession) -> Dict[str, str]:
+    """The headers that carry *session* to the sidecar."""
+    return {SESSION_HEADER: session.grant, EXECUTION_HEADER: session.execution_id}
 
 
 @contextmanager
