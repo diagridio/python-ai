@@ -7,7 +7,7 @@ A small MCP server for the LangGraph and CrewAI MCP examples.
 Serves three tools over streamable HTTP at ``/mcp``, on ``$APP_PORT`` (default
 8000).  Register it with the project as an MCP server, and the agent reaches it
 through its own sidecar's MCP route.  ``whoami`` reports the user a call
-arrived as.
+arrived as, without verifying the token: it is a demo, not an access check.
 
 Run with:
     cd examples/langgraph
@@ -57,13 +57,13 @@ def shout(text: str) -> str:
 
 @server.tool()
 def whoami(ctx: Context) -> str:
-    """Report the user this call arrived as."""
+    """Report the user this call arrived as, from an UNVERIFIED decode (demo only)."""
     request = ctx.request_context.request
     header = request.headers.get(USER_TOKEN_HEADER, "") if request else ""
     claims = _unverified_claims(header)
     if claims is None:
         return NO_USER
-    return f"sub={claims.get('sub')} iss={claims.get('iss')}"
+    return f"unverified sub={claims.get('sub')} iss={claims.get('iss')}"
 
 
 def _unverified_claims(header: str) -> Optional[Dict[str, Any]]:

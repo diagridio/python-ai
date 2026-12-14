@@ -29,7 +29,8 @@ Run with:
 import asyncio
 import os
 import sys
-from typing import Dict
+from typing import Dict, Tuple
+from urllib.parse import urlsplit
 
 from crewai import Agent, Task
 from crewai.mcp import MCPServerHTTP
@@ -44,22 +45,36 @@ MCP_PATH = "/mcp"
 USER_TOKEN_ENV = "USER_TOKEN"
 
 
+def _sidecar_url() -> str:
+    """This app's own sidecar, found the way the identity client finds it."""
+    host = os.environ.get("DAPR_RUNTIME_HOST") or DEFAULT_SIDECAR_HOST
+    port = os.environ.get("DAPR_HTTP_PORT") or DEFAULT_SIDECAR_PORT
+    return os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
+
+
 def _mcp_url() -> str:
     """The MCP server's registered route on this app's own sidecar."""
     if os.environ.get("MCP_URL"):
         return os.environ["MCP_URL"]
-    # The same lookup the identity client uses, so the session goes here.
-    host = os.environ.get("DAPR_RUNTIME_HOST") or DEFAULT_SIDECAR_HOST
-    port = os.environ.get("DAPR_HTTP_PORT") or DEFAULT_SIDECAR_PORT
-    sidecar = os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
     name = os.environ.get("MCP_SERVER_NAME") or DEFAULT_MCP_SERVER_NAME
-    return f"{sidecar}/v1.0/diagrid/mcp/{name}{MCP_PATH}"
+    return f"{_sidecar_url()}/v1.0/diagrid/mcp/{name}{MCP_PATH}"
 
 
-def _extra_headers() -> Dict[str, str]:
-    """``dapr-api-token`` when set, which a hosted sidecar requires."""
+def _origin(url: str) -> Tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme.lower(), parts.netloc.lower()
+
+
+def _extra_headers(url: str) -> Dict[str, str]:
+    """``dapr-api-token`` when set, which a hosted sidecar requires.
+
+    Only for a URL on the sidecar: unlike the session headers, the CrewAI
+    integration does not strip it from a request to any other host.
+    """
     token = os.environ.get("DAPR_API_TOKEN")
-    return {"dapr-api-token": token} if token else {}
+    if not token or _origin(url) != _origin(_sidecar_url()):
+        return {}
+    return {"dapr-api-token": token}
 
 
 async def main() -> None:
@@ -69,7 +84,8 @@ async def main() -> None:
 
     # These headers go on every call; the session headers are added per call,
     # never to this object.
-    mcp_server = MCPServerHTTP(url=_mcp_url(), headers=_extra_headers())
+    url = _mcp_url()
+    mcp_server = MCPServerHTTP(url=url, headers=_extra_headers(url))
 
     agent = Agent(
         role="Personal Assistant",

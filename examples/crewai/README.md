@@ -66,7 +66,7 @@ uv sync --all-packages --extra crewai --extra identity
 
    The agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`. Set `MCP_SERVER_NAME` if you registered the server under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: session headers go nowhere else.
 
-2. Get a user token from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
+2. Get the user's access token (not an ID token) from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
 
 3. Start the agent with that token in `USER_TOKEN`. It exits with an error if `USER_TOKEN` is unset.
 
@@ -75,12 +75,12 @@ uv sync --all-packages --extra crewai --extra identity
    USER_TOKEN=$(diagrid auth print-access-token) diagrid dev run --id crewai-mcp-agent -- python3 mcp_user_agent.py
    ```
 
-It worked when the output reports the token's user, for example `sub=<your user> iss=<issuer>`. With `user-identity require` set, a run with no user gets no tools from the server, and a tool call the sidecar refuses reaches the model as the tool's error.
+It worked when the final response reports the token's user, for example `unverified sub=<your user> iss=<issuer>`. With `user-identity require` set, a run with no user gets no tools from the server, and a tool call the sidecar refuses reaches the model as the tool's error.
 
 How it works:
 
 - `main()` runs the agent inside `acting_as(token)` from `diagrid.identity`. The runner's workflow client sends the token to the sidecar with the run's start, never in the workflow input, and the sidecar grants the run that user's session.
-- Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, and the sidecar forwards the user to the server in `X-Diagrid-User-Token`. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
+- Each MCP tool call runs in `execute_tool_activity`, scheduled with `SESSION_PROPAGATION`. Every call opens its own MCP client on the identity HTTP client, which adds the run's `x-diagrid-workflow-session` and `x-diagrid-workflow-execution` headers, and the sidecar forwards the user to the server in `X-Diagrid-User-Token`. The config you pass is never changed, credential headers set on it are dropped, and concurrent runs never share a client. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires, and only when the MCP URL is on the sidecar: the integration does not strip it from requests to other hosts.
 - A run with no user sends neither header.
 - When the sidecar refuses the run's session, the activity fails without a retry and the model sees why as the tool's error. Any other 401 or 403 is an ordinary tool failure.
 - Session headers go only to the sidecar: an `MCPServerHTTP` URL on another host gets none, and neither does a redirect off the sidecar.

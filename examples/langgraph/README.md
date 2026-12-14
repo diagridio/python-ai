@@ -51,7 +51,7 @@ A two-node graph that lists an MCP server's tools and calls `whoami`, as the use
 uv sync --all-packages --extra langgraph --extra identity
 ```
 
-1. Serve `mcp_server.py` (`APP_PORT=8000 python3 mcp_server.py`) somewhere Catalyst can reach it, then register it, let the agent call its tools, and require a user on every call, so the sidecar refuses a call that carries none:
+1. Serve `mcp_server.py` (`python3 mcp_server.py`, on `$APP_PORT`, default 8000) and make it reachable from Catalyst: it listens on loopback only, so put a tunnel or a TLS proxy in front of it. Then register it, let the agent call its tools, and require a user on every call, so the sidecar refuses a call that carries none:
 
    ```bash
    diagrid mcpserver create langgraph-tools --project <project> --url <server URL>
@@ -61,7 +61,7 @@ uv sync --all-packages --extra langgraph --extra identity
 
    `<server URL>` is the server's base URL: the agent calls `<sidecar>/v1.0/diagrid/mcp/langgraph-tools/mcp`, and the sidecar forwards the `/mcp` path to it. Set `MCP_SERVER_NAME` if you register it under another name, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session and `dapr-api-token` go nowhere else.
 
-2. Get a user token from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
+2. Get the user's access token (not an ID token) from the identity provider the project federates, for example `diagrid auth print-access-token` when it federates the Diagrid sign-in. It must not be a Microsoft Graph token, and it must be under two hours old when the run starts.
 
 3. Start the agent with that token in `USER_TOKEN`. It exits with an error if `USER_TOKEN` is unset.
 
@@ -70,7 +70,7 @@ uv sync --all-packages --extra langgraph --extra identity
    USER_TOKEN=$(diagrid auth print-access-token) diagrid dev run --id langgraph-mcp -- python3 mcp_agent.py
    ```
 
-It worked when the `whoami` call reports the token's user, for example `[call_tool] whoami -> sub=<your user> iss=<issuer>`, where `iss` is whoever minted the token the sidecar forwarded. A call that reached the server with no user reports `no user: the call carried no user token`; with `user-identity require` set, the sidecar refuses it before then, and the run's output carries the error.
+It worked when the `whoami` call reports the token's user, for example `[call_tool] whoami -> unverified sub=<your user> iss=<issuer>`, where `iss` is whoever minted the token the sidecar forwarded. A call that reached the server with no user reports `no user: the call carried no user token`; with `user-identity require` set, the sidecar refuses it before then, and the run's output carries the error.
 
 How it works:
 
