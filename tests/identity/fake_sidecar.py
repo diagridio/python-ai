@@ -17,6 +17,7 @@ import pytest
 from dapr.ext.workflow._durabletask.internal import (
     orchestrator_service_pb2 as pb,
     orchestrator_service_pb2_grpc as stubs,
+    protos,
 )
 
 START = "StartInstance"
@@ -24,6 +25,8 @@ GET = "GetInstance"
 TERMINATE = "TerminateInstance"
 RAISE_EVENT = "RaiseEvent"
 PURGE = "PurgeInstances"
+WAIT = "WaitForInstanceCompletion"
+COMPLETED_OUTPUT = '"done"'
 
 
 class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
@@ -54,6 +57,18 @@ class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
     def GetInstance(self, request, context):  # noqa: N802
         self._record(GET, context)
         return pb.GetInstanceResponse(exists=False)
+
+    def WaitForInstanceCompletion(self, request, context):  # noqa: N802
+        self._record(WAIT, context)
+        response = pb.GetInstanceResponse(exists=True)
+        state = response.workflowState
+        state.instanceId = request.instanceId
+        state.name = "workflow"
+        state.workflowStatus = protos.ORCHESTRATION_STATUS_COMPLETED
+        state.output.value = COMPLETED_OUTPUT
+        state.createdTimestamp.GetCurrentTime()
+        state.lastUpdatedTimestamp.GetCurrentTime()
+        return response
 
     def TerminateInstance(self, request, context):  # noqa: N802
         self._record(TERMINATE, context)
