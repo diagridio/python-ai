@@ -14,6 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.status import HTTP_401_UNAUTHORIZED
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.tools.mcp import MCPClient
@@ -23,8 +24,6 @@ from diagrid.identity import OAuthConfig, UserTokenRejectedError
 from diagrid.identity.asgi import OAuthMiddleware, acting_as_verified_caller
 from diagrid.identity.auth import DiagridIdentityAuth
 from diagrid.identity.http import AsyncClient
-
-HTTP_UNAUTHORIZED = 401
 
 env = os.environ.get
 SIDECAR = env("DAPR_HTTP_ENDPOINT") or "http://127.0.0.1:3500"
@@ -74,7 +73,7 @@ def ask(request: Request) -> JSONResponse:
             agent.messages.clear()
             return JSONResponse({"result": durable(task)})
     except UserTokenRejectedError as error:
-        return JSONResponse({"error": error.code}, status_code=HTTP_UNAUTHORIZED)
+        return JSONResponse({"error": error.code}, status_code=HTTP_401_UNAUTHORIZED)
 
 
 app = Starlette(routes=[Route("/ask", ask)])

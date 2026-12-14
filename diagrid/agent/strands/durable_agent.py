@@ -109,7 +109,7 @@ class DurableAgent:
         self._sanitized_name = sanitize_agent_name(name)
         self._workflow_name = build_workflow_name("strands", name)
 
-        # Dapr components (initialized on first call)
+        # Dapr components (initialized by start() or the first call)
         self._workflow_runtime: Any = None
         self._workflow_client: Any = None
         self._workflow_func: Any = None  # Reference to the registered workflow function
