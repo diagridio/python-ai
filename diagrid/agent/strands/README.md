@@ -62,6 +62,28 @@ The extension wraps Strands agent execution in a Dapr Workflow:
 Each iteration of the agent loop is checkpointed, so if the process fails,
 the workflow resumes from the last successful activity.
 
+## MCP Servers
+
+`mcp_client(name)` connects to an MCP server registered with Diagrid, through
+the app's own sidecar. Give the agent one per server:
+
+```python
+from diagrid.agent.strands import DurableAgent, mcp_client
+
+agent = Agent(
+    model="us.amazon.nova-pro-v1:0",
+    tools=[mcp_client("github"), mcp_client("jira")],
+)
+durable = DurableAgent(agent, name="triage")
+```
+
+Each MCP tool call then runs on a fresh client to that tool's own server and
+acts as the run's user. Needs `pip install "diagrid[strands,identity]"`.
+
+For a server that is not behind the sidecar, pass
+`mcp_client_factory=(DiagridIdentityAuth) -> MCPClient` instead. It builds the
+client for every MCP tool not listed by `mcp_client`.
+
 ## Advanced Usage
 
 Using the decorator pattern:
