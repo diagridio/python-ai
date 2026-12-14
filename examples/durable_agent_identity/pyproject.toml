@@ -1,0 +1,8 @@
+[project]
+name = "diagrid-example-durable-agent-identity"
+version = "0.1.0"
+description = "Diagrid example: a dapr-agents DurableAgent whose tool calls run as the user"
+requires-python = ">=3.11"
+dependencies = [
+    "diagrid[agent-core,identity]",
+]

@@ -18,6 +18,7 @@ from dapr.ext.workflow._durabletask.internal import (
     orchestration_pb2 as orchestration,
     orchestrator_service_pb2 as pb,
     orchestrator_service_pb2_grpc as stubs,
+    protos,
 )
 from google.protobuf import wrappers_pb2
 
@@ -26,6 +27,8 @@ GET = "GetInstance"
 TERMINATE = "TerminateInstance"
 RAISE_EVENT = "RaiseEvent"
 PURGE = "PurgeInstances"
+WAIT = "WaitForInstanceCompletion"
+COMPLETED_OUTPUT = '"done"'
 
 
 class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
@@ -65,6 +68,18 @@ class FakeSidecar(stubs.TaskHubSidecarServiceServicer):
             output=wrappers_pb2.StringValue(value=self.completed_output),
         )
         return pb.GetInstanceResponse(exists=True, workflowState=state)
+
+    def WaitForInstanceCompletion(self, request, context):  # noqa: N802
+        self._record(WAIT, context)
+        response = pb.GetInstanceResponse(exists=True)
+        state = response.workflowState
+        state.instanceId = request.instanceId
+        state.name = "workflow"
+        state.workflowStatus = protos.ORCHESTRATION_STATUS_COMPLETED
+        state.output.value = COMPLETED_OUTPUT
+        state.createdTimestamp.GetCurrentTime()
+        state.lastUpdatedTimestamp.GetCurrentTime()
+        return response
 
     def TerminateInstance(self, request, context):  # noqa: N802
         self._record(TERMINATE, context)
