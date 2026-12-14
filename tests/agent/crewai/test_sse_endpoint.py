@@ -40,6 +40,18 @@ MESSAGE_EVENT = b'event: message\r\ndata: {"jsonrpc": "2.0"}\r\n\r\n'
         (INVOKE_URL, "messages/?session_id=abc", "messages/?session_id=abc"),
         (f"{SIDECAR}/sse", ANNOUNCED, ANNOUNCED),
         (MCP_ROUTE_URL, "/v1.0/diagrid/mcp/srv/m/", "/v1.0/diagrid/mcp/srv/m/"),
+        # Dot segments are resolved before the route is checked.
+        (INVOKE_URL, "/a/../messages/", "/v1.0/invoke/mcp/method/messages/"),
+        (
+            INVOKE_URL,
+            "/v1.0/invoke/mcp/method/../x",
+            "/v1.0/invoke/mcp/method/v1.0/invoke/mcp/x",
+        ),
+        # A query-only endpoint resolves to the URL itself, under the route.
+        (INVOKE_URL, "?session_id=abc", "?session_id=abc"),
+        (MCP_ROUTE_URL + "/sse", "?session_id=abc", "?session_id=abc"),
+        # An absolute URL on the same origin is moved like a path.
+        (INVOKE_URL, f"{SIDECAR}{ANNOUNCED}", ROUTED),
     ],
 )
 def test_routed_endpoint(url, announced, expected):
@@ -141,6 +153,19 @@ def test_any_line_ending_ends_the_event(eol):
     endpoint = eol.join([b"event: endpoint", f"data: {ANNOUNCED}".encode(), b"", b""])
     body, _, _ = _received(INVOKE_URL, _split_everywhere(endpoint + MESSAGE_EVENT))
     assert body == ROUTED_EVENT + MESSAGE_EVENT
+
+
+def test_a_sibling_of_the_mcp_route_is_outside_it():
+    with pytest.raises(UnroutableEndpointError):
+        routed_endpoint(MCP_ROUTE_URL, "/v1.0/diagrid/mcp/srv2/m/")
+
+
+def test_an_unroutable_endpoint_mid_stream_stops_after_earlier_events():
+    data = b": ping\r\n\r\n" + ENDPOINT_EVENT + MESSAGE_EVENT
+    body, guard, inner = _received(MCP_ROUTE_URL, _split_everywhere(data))
+    assert body == b": ping\r\n\r\n"
+    assert isinstance(guard.error, UnroutableEndpointError)
+    assert inner.closed
 
 
 def test_an_unroutable_endpoint_ends_the_stream_and_raises():

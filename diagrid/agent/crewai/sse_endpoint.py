@@ -12,8 +12,8 @@ mcp logs and drops the error, leaving every call to time out.
 :class:`EndpointGuard` reads that event off the response stream before mcp
 does.  Behind service invocation, ``/v1.0/invoke/<app>/method/…``, the app
 sees the path after the route, so a path outside the route is put back under
-it.  Behind the sidecar's MCP route, ``/v1.0/diagrid/mcp/<name>/…``, the
-server's base path is not known here, so such an endpoint cannot be reached:
+it.  The sidecar's MCP route, ``/v1.0/diagrid/mcp/<name>/…``, joins the rest of the path onto the server's own URL, whose path is not
+known here, so an endpoint outside that route cannot be reached:
 the stream ends and :meth:`EndpointGuard.raise_for_error` raises
 :class:`UnroutableEndpointError` instead of a timeout.  The same error ends a
 stream whose endpoint is on another origin, and, on either route, one whose
@@ -32,7 +32,12 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx2
 
-__all__ = ["EndpointGuard", "UnroutableEndpointError"]
+__all__ = [
+    "MAX_ENDPOINT_SEARCH_BYTES",
+    "EndpointGuard",
+    "UnroutableEndpointError",
+    "routed_endpoint",
+]
 
 _INVOKE_ROUTE = re.compile(r"^/v1\.0/invoke/[^/]+/method(?=/)")
 _MCP_ROUTE = re.compile(r"^/v1\.0/diagrid/mcp/[^/]+(?=/|$)")
@@ -85,8 +90,8 @@ def routed_endpoint(url: str, announced: str) -> str:
     mcp_route = _MCP_ROUTE.match(source.path)
     if mcp_route and not target.path.startswith(mcp_route.group(0) + "/"):
         raise UnroutableEndpointError(
-            f"the SSE server behind {mcp_route.group(0)} names its message "
-            f"endpoint {target.path}, outside that route, so the sidecar cannot "
+            f"the SSE server at {_shown(url)} names its message endpoint "
+            f"{target.path}, outside {mcp_route.group(0)}, so the sidecar cannot "
             "route its messages; reach it with service invocation, "
             "/v1.0/invoke/<app-id>/method/<path>, instead"
         )
