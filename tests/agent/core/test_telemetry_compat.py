@@ -23,11 +23,50 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+import logging
+from typing import Any, Iterator
 from unittest import mock
 
 import pytest
 
 from diagrid.agent.core import telemetry
+
+
+@pytest.fixture(autouse=True)
+def _shut_down_telemetry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Stop the OTLP exporters and the root log handler a test sets up.
+
+    Left running, they queue every later test's spans and log records for a
+    collector that does not exist, and their non-daemon export threads then
+    keep the interpreter from exiting.
+    """
+    from opentelemetry import _logs
+    from opentelemetry.sdk._logs import LoggingHandler
+
+    providers: list[Any] = []
+    setup_telemetry, set_logger_provider = (
+        telemetry.setup_telemetry,
+        _logs.set_logger_provider,
+    )
+
+    def tracked_setup(*args: Any, **kwargs: Any) -> Any:
+        provider = setup_telemetry(*args, **kwargs)
+        if provider is not None:
+            providers.append(provider)
+        return provider
+
+    def tracked_logger_provider(provider: Any) -> None:
+        providers.append(provider)
+        set_logger_provider(provider)
+
+    monkeypatch.setattr(telemetry, "setup_telemetry", tracked_setup)
+    monkeypatch.setattr(_logs, "set_logger_provider", tracked_logger_provider)
+    yield
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if isinstance(h, LoggingHandler)]:
+        root.removeHandler(handler)
+    for provider in providers:
+        provider.shutdown()
 
 
 # CrewAI assertions run in a subprocess because ``tests/agent/crewai/__init__.py``
