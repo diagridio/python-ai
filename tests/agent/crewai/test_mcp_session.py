@@ -218,7 +218,7 @@ def test_runner_skips_mcp_tools_whose_name_is_taken(monkeypatch, runner_cls, cap
     assert "skipping MCP tool mcp_lookup" in caplog.text
 
 
-def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
+def test_runner_without_mcp_session_names_crewai_extra(monkeypatch, runner_cls):
     monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
     with pytest.raises(ImportError, match=r"diagrid\[crewai\]"):
