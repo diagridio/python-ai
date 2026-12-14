@@ -12,9 +12,9 @@ mcp logs and drops the error, leaving every call to time out.
 :class:`EndpointGuard` reads that event off the response stream before mcp
 does.  Behind service invocation, ``/v1.0/invoke/<app>/method/…``, the app
 sees the path after the route, so a path outside the route is put back under
-it.  The sidecar's MCP route, ``/v1.0/diagrid/mcp/<name>/…``, joins the rest of the path onto the server's own URL, whose path is not
-known here, so an endpoint outside that route cannot be reached:
-the stream ends and :meth:`EndpointGuard.raise_for_error` raises
+it.  The sidecar's MCP route, ``/v1.0/diagrid/mcp/<name>/…``, joins the
+rest of the path onto the server's own URL, whose path is not known here,
+so an endpoint outside that route cannot be reached: the stream ends and :meth:`EndpointGuard.raise_for_error` raises
 :class:`UnroutableEndpointError` instead of a timeout.  The same error ends a
 stream whose endpoint is on another origin, and, on either route, one whose
 endpoint path carries an encoded dot, slash or backslash, or whose endpoint
@@ -149,7 +149,11 @@ class _EndpointStream(httpx2.AsyncByteStream):
                 continue
             held += chunk
             while searching:
-                # A trailing CR may be the first half of a CRLF.
+                # A trailing CR may be the first half of a CRLF.  A server
+                # that ends lines with a bare CR has its events held here
+                # until the next chunk (a keep-alive ping, or the connect
+                # timeout if none comes); stock servers send CRLF or LF, so
+                # that delay is accepted.
                 end = _EVENT_END.search(held, 0, len(held) - held.endswith(b"\r"))
                 if end is None:
                     break
