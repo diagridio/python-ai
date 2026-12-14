@@ -75,8 +75,8 @@ class DurableAgent:
     each call starts from ``agent.messages`` and, when it finishes, writes the
     full message list back to ``agent.messages``.
 
-    A ``DurableAgent`` always executes its own workflows: on the first call it
-    starts the workflow runtime in this process. It does not read
+    A ``DurableAgent`` always executes its own workflows: ``start()``, or else
+    the first call, starts the workflow runtime in this process. It does not read
     ``AGENT_WORKER``. To split an agent into a front end and separate workers,
     use ``DaprWorkflowAgentRunner``.
     """
@@ -115,8 +115,15 @@ class DurableAgent:
         self._workflow_func: Any = None  # Reference to the registered workflow function
         self._initialized = False
 
-    def _initialize_dapr(self) -> None:
-        """Initialize Dapr workflow runtime and register activities."""
+    def start(self) -> None:
+        """Start this agent's workflow worker without running a task.
+
+        Registers the agent's workflow and activities, starts the workflow
+        runtime in this process, and creates the workflow client.  Running a
+        task starts it when needed; call it yourself to have the worker
+        running before the first task, for example when a server starts.
+        Calling it again does nothing.
+        """
         if self._initialized:
             return
 
@@ -421,15 +428,19 @@ class DurableAgent:
         self._workflow_runtime.start()
         print("[DurableAgent] Initialized with per-tool activities", flush=True)
 
-        # Create workflow client (new API, not deprecated)
+        # Its starts carry the open acting_as user, as the core runner's do.
         self._workflow_client = workflow_client(DaprWorkflowClient)
         time.sleep(1)
 
         self._initialized = True
 
     def __call__(self, task: str, timeout_seconds: int = 120) -> str:
-        """Run the agent with the given task."""
-        self._initialize_dapr()
+        """Run the agent with the given task.
+
+        Inside :func:`diagrid.identity.acting_as`, the run starts as that user,
+        so its tool calls act as them; outside it, the run has no user.
+        """
+        self.start()
 
         instance_id = f"{self._workflow_name}_{uuid.uuid4().hex[:8]}"
 

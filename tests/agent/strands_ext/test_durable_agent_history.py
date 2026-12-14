@@ -70,7 +70,7 @@ def _make_durable(model: Any = None) -> tuple[DurableAgent, dict[str, Any], Magi
         patch("dapr.ext.workflow.DaprWorkflowClient", return_value=client),
         patch("time.sleep"),
     ):
-        durable._initialize_dapr()
+        durable.start()
     return durable, registered, client
 
 
