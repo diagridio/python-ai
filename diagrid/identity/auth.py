@@ -45,6 +45,7 @@ _AUTH_EXTENSION = "diagrid_identity_auth"
 
 __all__ = [
     "DiagridIdentityAuth",
+    "default_sidecar_url",
     "session_error_from_response",
     "workflow_session_headers",
 ]
@@ -62,7 +63,7 @@ def _warn_once(message: str, *args: object) -> None:
     logger.warning(message, *args)
 
 
-def _default_sidecar_url() -> str:
+def default_sidecar_url() -> str:
     """The app's own sidecar, as the Dapr environment names it."""
     host = os.environ.get("DAPR_RUNTIME_HOST") or _DEFAULT_SIDECAR_HOST
     port = os.environ.get("DAPR_HTTP_PORT") or _DEFAULT_SIDECAR_PORT
@@ -77,7 +78,7 @@ def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool
     to different processes.
     """
     if not sidecar_url:
-        sidecar_url = _default_sidecar_url()
+        sidecar_url = default_sidecar_url()
     try:
         target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
     except (ValueError, httpx2.InvalidURL):

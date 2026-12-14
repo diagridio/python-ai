@@ -83,9 +83,9 @@ class SidecarMCPClient(MCPClient):
         if not all(_SEGMENT.fullmatch(segment) for segment in segments):
             raise ValueError(f"MCP path must be plain path segments: {path!r}")
         _require_identity_extra("mcp_client")
-        from diagrid.identity.auth import DiagridIdentityAuth, _default_sidecar_url
+        from diagrid.identity.auth import DiagridIdentityAuth, default_sidecar_url
 
-        base = (sidecar_url or _default_sidecar_url()).rstrip("/")
+        base = (sidecar_url or default_sidecar_url()).rstrip("/")
         self.server = server
         self.url = f"{base}{MCP_ROUTE}/{server}/{'/'.join(segments)}"
         self._sidecar_url = sidecar_url
