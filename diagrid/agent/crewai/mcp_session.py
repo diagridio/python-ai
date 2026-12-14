@@ -11,8 +11,10 @@ session.  That client sends the session only to the sidecar and only while a
 request stays on the origin first called, drops any credential header set on
 the server config, and raises a
 :class:`~diagrid.identity.errors.WorkflowSessionError` when the sidecar
-refuses the session.  The user's config is never changed, and concurrent runs
-never share a client.
+refuses the session.  The config's other headers go only to the origin first
+called, and ``dapr-api-token`` only to the sidecar, so a redirect to another
+host carries none of them.  The user's config is never changed, and
+concurrent runs never share a client.
 
 Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
 """
@@ -35,7 +37,11 @@ from crewai.utilities.logger import Logger
 from mcp.client.streamable_http import streamable_http_client
 from typing_extensions import Self
 
-from diagrid.identity.auth import DiagridIdentityAuth
+from diagrid.identity.auth import (
+    API_TOKEN_HEADER,
+    DiagridIdentityAuth,
+    _drop_off_sidecar,
+)
 from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.http import AsyncClient
 from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
@@ -79,11 +85,23 @@ def find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
 async def _streams(
     url: str, headers: dict[str, str], session: Optional[WorkflowSession]
 ) -> AsyncIterator[Any]:
+    # A server called directly keeps its own headers, but none follows a
+    # redirect to another origin, and the API token goes to the sidecar only.
+    hooks = (
+        {
+            "request": [
+                _drop_off_sidecar(headers, None, sidecar_only=(API_TOKEN_HEADER,))
+            ]
+        }
+        if headers
+        else None
+    )
     # streamable_http_client leaves a client it is given open, so close it here.
     async with AsyncClient(
         auth=DiagridIdentityAuth(session),
         headers=headers,
         follow_redirects=True,
+        event_hooks=hooks,
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, read=SSE_READ_TIMEOUT_SECONDS),
     ) as http:
         # mcp 1.x annotates http_client as httpx.AsyncClient; 2.x uses httpx2.
