@@ -30,6 +30,7 @@ from diagrid.agent.strands.session import (
     session_error_result,
 )
 from diagrid.identity.workflow import workflow_session
+from diagrid.identity.start import workflow_client
 
 logger = logging.getLogger(__name__)
 
@@ -421,7 +422,7 @@ class DurableAgent:
         print("[DurableAgent] Initialized with per-tool activities", flush=True)
 
         # Create workflow client (new API, not deprecated)
-        self._workflow_client = DaprWorkflowClient()
+        self._workflow_client = workflow_client(DaprWorkflowClient)
         time.sleep(1)
 
         self._initialized = True

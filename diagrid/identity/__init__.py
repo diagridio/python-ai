@@ -25,6 +25,14 @@ already had to construct — see :mod:`diagrid.identity.http`::
 
     client = AsyncClient()
 
+Runs start as the user inside :func:`acting_as`, given a token or a token
+provider; see :mod:`diagrid.identity.start` for the workflow client side::
+
+    from diagrid.identity import acting_as
+
+    with acting_as(get_token):
+        runner.invoke(input)
+
 Nothing here imports the optional runtime dependencies; ``asgi``,
 ``verifier`` and ``http`` each pull their own, so importing this module
 works on a bare install.
@@ -44,6 +52,7 @@ from typing import (
     runtime_checkable,
 )
 
+from diagrid.identity.acting import TokenProvider, acting_as
 from diagrid.identity.errors import (
     IdentityNotConfiguredError,
     OAuthErrorCodes,
@@ -51,7 +60,10 @@ from diagrid.identity.errors import (
     SessionForwardUnsupportedError,
     SessionInsufficientScopeError,
     SessionInvalidError,
+    SignInRequired,
     TokenVerificationError,
+    UserTokenErrorCodes,
+    UserTokenRejectedError,
     VerifierNotReadyError,
     WorkflowSessionError,
     WorkflowSessionErrorCodes,
@@ -65,12 +77,17 @@ __all__ = [
     "SessionForwardUnsupportedError",
     "SessionInsufficientScopeError",
     "SessionInvalidError",
+    "SignInRequired",
+    "TokenProvider",
     "TokenVerificationError",
     "TokenVerifier",
+    "UserTokenErrorCodes",
+    "UserTokenRejectedError",
     "VerifiedUser",
     "VerifierNotReadyError",
     "WorkflowSessionError",
     "WorkflowSessionErrorCodes",
+    "acting_as",
 ]
 
 

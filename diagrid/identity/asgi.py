@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -19,10 +20,13 @@ from diagrid.identity import (
     TokenVerifier,
     VerifiedUser,
 )
+from diagrid.identity.acting import acting_as
+from diagrid.identity.errors import UserTokenErrorCodes, UserTokenRejectedError
 from diagrid.identity.outbound import (
     BEARER_PREFIX,
     USER_TOKEN_HEADER,
     clear_current_token,
+    current_user_token,
     reset_current_token,
     set_current_token,
 )
@@ -38,7 +42,7 @@ logger = logging.getLogger(__name__)
 # so the verified caller is namespaced rather than parked on ``state.user``.
 _STATE_ATTRIBUTE = "diagrid_user"
 
-__all__ = ["OAuthMiddleware", "verified_user"]
+__all__ = ["OAuthMiddleware", "acting_as_verified_caller", "verified_user"]
 
 
 class OAuthMiddleware(BaseHTTPMiddleware):
@@ -155,6 +159,65 @@ def verified_user(request: Request) -> Optional[VerifiedUser]:
     """
     user = getattr(request.state, _STATE_ATTRIBUTE, None)
     return user if isinstance(user, VerifiedUser) else None
+
+
+@contextmanager
+def acting_as_verified_caller(
+    request: Request, config: OAuthConfig, *, required: bool = False
+) -> Iterator[None]:
+    """Start runs in this block as the caller :class:`OAuthMiddleware` verified.
+
+    Only an identity provider's token can start a run as its user, so the
+    block opens :func:`~diagrid.identity.acting_as` only when *config* pins
+    ``issuer``: the verifier then accepts that issuer alone.  Without one it
+    verifies the dataplane token service's tokens, which the inbound token
+    exchange hands the app in place of the caller's own.  Such a caller, and
+    a request with no token, start runs with no user, or are refused when
+    *required* is set.
+
+    Raises:
+        UserTokenRejectedError: *required* is set and the caller cannot
+            start a run as themselves.
+    """
+    user = verified_user(request)
+    token = current_user_token()
+    if user is None or not token:
+        if required:
+            raise UserTokenRejectedError(
+                UserTokenErrorCodes.MISSING,
+                "this agent requires a user, and the request carried no user token",
+            )
+        yield
+        return
+    if not config.issuer:
+        if required:
+            raise UserTokenRejectedError(
+                UserTokenErrorCodes.NOT_STARTABLE,
+                "the caller's token was issued by the dataplane token service, "
+                "not an identity provider, so a run cannot start as its user",
+            )
+        _warn_not_startable()
+        yield
+        return
+    with acting_as(token, required=required):
+        yield
+
+
+_not_startable_warned = False
+
+
+def _warn_not_startable() -> None:
+    global _not_startable_warned
+    if _not_startable_warned:
+        return
+    _not_startable_warned = True
+    logger.warning(
+        "runs start with no user: the verified caller's token comes from the "
+        "dataplane token service, which replaces the caller's identity provider "
+        "token at the inbound token exchange; set OAuthConfig.issuer to the "
+        "identity provider, and have callers reach the agent directly, to start "
+        "runs as the caller"
+    )
 
 
 def _trim_bearer(value: str) -> str:

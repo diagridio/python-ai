@@ -19,7 +19,10 @@ __all__ = [
     "SessionForwardUnsupportedError",
     "SessionInsufficientScopeError",
     "SessionInvalidError",
+    "SignInRequired",
     "TokenVerificationError",
+    "UserTokenErrorCodes",
+    "UserTokenRejectedError",
     "VerifierNotReadyError",
     "WorkflowSessionError",
     "WorkflowSessionErrorCodes",
@@ -172,3 +175,46 @@ def _session_error_for(
     if code == WorkflowSessionErrorCodes.FORWARD_UNSUPPORTED:
         return SessionForwardUnsupportedError()
     return None
+
+
+class UserTokenErrorCodes:
+    """The ``user_token.*`` codes a :class:`UserTokenRejectedError` carries.
+
+    A refusal from the sidecar carries the sidecar's gRPC status name
+    instead, such as ``UNAUTHENTICATED``.
+    """
+
+    SIGN_IN_REQUIRED: Final[str] = "user_token.sign_in_required"
+    STALE: Final[str] = "user_token.stale"
+    PROVIDER_FAILED: Final[str] = "user_token.provider_failed"
+    PROVIDER_INVALID: Final[str] = "user_token.provider_invalid"
+    WRONG_AUDIENCE: Final[str] = "user_token.wrong_audience"
+    MISSING: Final[str] = "user_token.missing"
+    NOT_STARTABLE: Final[str] = "user_token.not_startable"
+
+
+class SignInRequired(Exception):
+    """Raised by a token provider when its IdP needs an interactive sign-in.
+
+    :func:`diagrid.identity.acting_as` turns it into a
+    :class:`UserTokenRejectedError` with ``user_token.sign_in_required``.
+    """
+
+
+class UserTokenRejectedError(Exception):
+    """A run could not be started as the user.
+
+    Raised before the start when the token is unusable, and after it when
+    the sidecar refuses the start.  The run is never started without a user
+    instead.  The message, ``repr`` and attributes never hold the token.
+
+    Attributes:
+        code: A :class:`UserTokenErrorCodes` value, or the sidecar's gRPC
+            status name for a refusal from the sidecar.
+        retryable: Whether starting again unchanged may succeed.
+    """
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        self.code = code
+        self.retryable = retryable
+        super().__init__(f"{message} ({code})")
