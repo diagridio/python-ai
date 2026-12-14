@@ -87,19 +87,30 @@ def _is_mcp_tool(tool: Any) -> bool:
     return isinstance(tool, MCPAgentTool)
 
 
+PER_ACTIVITY_HINT = (
+    "list it with mcp_client() or pass mcp_client_factory to build one per activity"
+)
+WHOLE_AGENT_HINT = "run the agent with DurableAgent to call each MCP tool as the user"
+
+
 def warn_shared_mcp_tools(
-    tools: Iterable[Any], session: Optional[WorkflowSession]
+    tools: Iterable[Any],
+    session: Optional[WorkflowSession],
+    hint: str = PER_ACTIVITY_HINT,
 ) -> None:
-    """Warn, without credentials, for each MCP tool a session run cannot use as the user."""
+    """Warn, without credentials, for each MCP tool a session run cannot use as the user.
+
+    *hint* says how to fix it on the caller's path.
+    """
     if session is None:
         return
     for tool in tools:
         if _is_mcp_tool(tool):
             logger.warning(
                 "tool=%s | runs on a shared MCPClient, so its calls cannot act as "
-                "the run's user; list it with mcp_client() or pass "
-                "mcp_client_factory to build one per activity",
+                "the run's user; %s",
                 tool.tool_name,
+                hint,
             )
 
 

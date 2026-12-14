@@ -195,6 +195,7 @@ def test_a_shared_client_warns_only_in_a_run_with_a_session(grant, caplog):
     assert "whoami ok" in output["result"] and shared.calls == ["whoami"]
     warned = "shared MCPClient, so its calls cannot act as the run's user"
     assert (warned in caplog.text) == bool(grant)
+    assert ("list it with mcp_client()" in caplog.text) == bool(grant)
     assert GRANT not in caplog.text
 
 
@@ -319,6 +320,8 @@ def test_agent_workflow_runs_the_agent_with_session_propagation(caplog):
     assert output["result"] == "done"
     assert calls[0]["propagation"] == SESSION_PROPAGATION
     assert "tool=whoami | runs on a shared MCPClient" in caplog.text
+    assert "run the agent with DurableAgent" in caplog.text
+    assert "mcp_client()" not in caplog.text
 
 
 def _without_identity_extra() -> Any:

@@ -17,7 +17,11 @@ from typing import Any, Callable, Generator, TypeVar
 from strands import Agent
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
-from diagrid.agent.strands.session import SESSION_PROPAGATION, warn_shared_mcp_tools
+from diagrid.agent.strands.session import (
+    SESSION_PROPAGATION,
+    WHOLE_AGENT_HINT,
+    warn_shared_mcp_tools,
+)
 from diagrid.identity.workflow import workflow_session
 
 logger = logging.getLogger(__name__)
@@ -121,7 +125,9 @@ class DaprAgentWorkflow:
                     # Tools run here as the run's user, MCP ones on shared clients.
                     with workflow_session(ctx) as session:
                         warn_shared_mcp_tools(
-                            agent.tool_registry.registry.values(), session
+                            agent.tool_registry.registry.values(),
+                            session,
+                            WHOLE_AGENT_HINT,
                         )
                         result = asyncio.run(agent.invoke_async(task))
                 finally:
