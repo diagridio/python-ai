@@ -149,9 +149,9 @@ The runner also needs the `agent-core` extra. Install it with your model provide
 pip install "diagrid[pydantic_ai,agent-core]" "pydantic-ai-slim[openai]"
 ```
 
-## Upgrading from 0.5.5 or Earlier
+## Upgrading from 0.6.0 or Earlier
 
-Up to 0.5.5, `DaprWorkflowAgentRunner` ran an agent loop of its own. It now runs Pydantic AI's loop through `DaprWorkflowDurability`, on Pydantic AI 2.79 or later. The earlier API was removed without a deprecation period.
+Up to 0.6.0, `DaprWorkflowAgentRunner` ran an agent loop of its own. It now runs Pydantic AI's loop through `DaprWorkflowDurability`, on Pydantic AI 2.79 or later. The earlier API was removed without a deprecation period.
 
 ### Finish or Terminate Running Workflows First
 

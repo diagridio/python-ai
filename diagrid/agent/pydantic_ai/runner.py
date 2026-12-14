@@ -249,8 +249,8 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
 
 
 def _task(input_data: dict[str, Any]) -> str:
-    """The task in the workflow's input: the first user message, or a `task` from an orchestrator."""
-    for message in input_data.get("messages") or ():
+    """The task in the workflow's input: its latest user message, or a `task` from an orchestrator."""
+    for message in reversed(input_data.get("messages") or ()):
         if message.get("role") == "user":
             return str(message.get("content") or "")
     return str(input_data.get("task") or "")

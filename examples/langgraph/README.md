@@ -43,6 +43,34 @@ cd examples/langgraph
 dapr run --app-id langgraph-react --resources-path ./resources -- python3 react_agent.py
 ```
 
+### MCP Tools Example
+
+A two-node graph that lists an MCP server's tools and calls one, as the user who started the run. It needs the `identity` extra as well:
+
+```bash
+uv sync --all-packages --extra langgraph --extra identity
+```
+
+Start the MCP server, then the agent, each with its own sidecar:
+
+```bash
+cd examples/langgraph
+dapr run --app-id mcp-tools --app-port 8000 -- python3 mcp_server.py
+
+# in a second terminal
+dapr run --app-id langgraph-mcp --resources-path ./resources -- python3 mcp_agent.py
+```
+
+The agent reaches the server through its own sidecar, at `<sidecar>/v1.0/invoke/mcp-tools/method/mcp`. Set `MCP_APP_ID` if the server has another app ID, or `MCP_URL` to give the whole endpoint, which must still be on this app's sidecar: the session and `dapr-api-token` go nowhere else. `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a hosted sidecar requires.
+
+How it works:
+
+- `sidecar_connection(url)` from `diagrid.agent.langgraph.mcp` is a streamable-HTTP connection whose `httpx_client_factory` builds the identity client from `diagrid.identity.http`. Each node activity runs under the run's workflow session, and that client sends the session to the sidecar's origin only. A redirect to any other origin goes without it.
+- Each node calls `load_run_tools(connection)` itself, on every run. The tool list is fetched under the run's session, so it is that user's list. Never cache it at module level or share it between runs.
+- If the sidecar refuses the session (expired, or no session for the run), the node fails without retries and the run's output carries the error.
+
+A run carries a session only when a Catalyst sidecar started it on a user's behalf. Started as above, on a plain `dapr run` sidecar, it has none, so the example still works but its calls carry no identity.
+
 ### Crash Recovery Test
 
 Demonstrates Dapr Workflow fault tolerance by simulating a process crash mid-execution. The test creates a 3-node graph, crashes during node 2 on the first run, and verifies that Dapr automatically resumes and completes the workflow on the second run.

@@ -37,6 +37,62 @@ dapr run --app-id strands-agent --resources-path ./resources -- python3 simple_a
 
 The agent has three tools (`search_web`, `calculate`, `get_weather`) and responds to a weather/calculation query. Each LLM call and each tool call becomes a separate durable workflow activity.
 
+### MCP Tool as the User
+
+MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
+`diagrid dev run`: `dapr run` neither verifies users nor grants workflow sessions.
+
+1. Register the MCP server with the project, then require a user on every call
+   to it, so the sidecar refuses a call that carries none:
+
+   ```bash
+   diagrid mcpserver create identity-tools --project <project> --url <server URL>
+   diagrid mcpserver access user-identity require identity-tools --project <project>
+   ```
+
+   Set `MCP_SERVER` if you name it something else, and `MCP_PATH` (default
+   `/mcp`) if the server serves MCP on another path. The app reaches it through
+   the sidecar at `<sidecar>/v1.0/diagrid/mcp/$MCP_SERVER$MCP_PATH`.
+2. Set `OAUTH_ISSUER`, and `OAUTH_JWKS_URI` when the keys are not at
+   `$OAUTH_ISSUER/jwks.json`, to the identity provider the project federates,
+   and `OAUTH_AUDIENCE` to the `aud` claim it issues for this app. The app
+   refuses to start with the issuer but no audience, which would accept a token
+   the provider issued for any other app. A run starts as its caller only when
+   that issuer is pinned; otherwise it starts with no user.
+3. After `uv sync --all-packages --extra strands --extra identity`, start the app:
+
+   ```bash
+   diagrid dev run --id strands-mcp-user --app-port 8080 -- python3 mcp_as_user.py
+   ```
+
+4. Call the app directly, not through the sidecar, with the user's identity
+   provider access token (not an ID token). The sidecar's inbound token exchange
+   would replace it with a dataplane token, which the pinned issuer rejects. A
+   call with no user gets 401. The app listens on loopback only, so the token
+   never leaves the machine over plain http; put TLS in front of it before
+   exposing it anywhere else.
+
+   ```bash
+   curl -H "X-Diagrid-User-Token: <access token>" "http://127.0.0.1:8080/ask?task=Who+am+I"
+   ```
+
+The app runs each request with `durable(task)` inside
+`acting_as_verified_caller(...)`. The run's start carries the caller's token to
+the sidecar, which grants the run the caller's session, and each tool activity
+calls `mcp_client_factory` with an auth bound to it. A `DurableAgent` called
+outside `acting_as` starts its run with no user. When the sidecar refuses the
+run's session, the tool call fails without retries and the model sees why as the
+tool's error.
+
+The first request lists the tools as its caller, because the server refuses a
+listing with no user, and only then starts the agent's workflow worker with
+`durable.start()`, so a run the worker resumes after a restart finds the tools.
+Until that first request, a restarted app resumes no runs.
+Later callers reuse that list, and each of their tool calls is still authorized
+as their own run's user. A `DurableAgent` is a single conversation, so the
+example runs one request at a time and clears `agent.messages` before each run,
+so one caller never sees another's turns.
+
 ### Crash Recovery Test
 
 Demonstrates Dapr workflow durability by crashing the process mid-execution and resuming on restart:

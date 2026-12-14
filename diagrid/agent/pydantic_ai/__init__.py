@@ -44,11 +44,14 @@ from ._capability import DaprWorkflowDurability, ToolRetryPolicyResolver
 from .version import __version__
 
 if TYPE_CHECKING:
-    from .runner import DaprWorkflowAgentRunner
+    # Exported to type checkers under its own name. At runtime `__getattr__` imports it.
+    from .runner import DaprWorkflowAgentRunner as DaprWorkflowAgentRunner
 
+# `DaprWorkflowAgentRunner` is left out on purpose. `from diagrid.agent.pydantic_ai import *`
+# gets every name listed here, and getting the runner imports it, which fails without the
+# `agent-core` extra. Import it by name instead.
 __all__ = [
     "DaprWorkflowDurability",
-    "DaprWorkflowAgentRunner",
     "ToolRetryPolicyResolver",
     "run_durable",
     "__version__",
@@ -58,7 +61,7 @@ __all__ = [
 def __getattr__(name: str) -> Any:
     # The runner needs the `agent-core` extra; the capability and `run_durable` don't.
     if name == "DaprWorkflowAgentRunner":
-        from .runner import DaprWorkflowAgentRunner
+        from . import runner
 
-        return DaprWorkflowAgentRunner
+        return runner.DaprWorkflowAgentRunner
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Iterator
 from typing import Any
 from unittest import mock
@@ -15,6 +16,8 @@ import pytest
 from dapr.ext.workflow import WorkflowStatus
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import UserError
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from diagrid.agent.core.discovery import DiscoveredComponents
@@ -68,6 +71,18 @@ def test_needs_the_durability_capability() -> None:
         DaprWorkflowAgentRunner(Agent(TestModel(), name="plain"))
 
 
+def test_star_import_does_not_import_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `None` in `sys.modules` makes importing the runner fail, as it does without the
+    # `agent-core` extra, which a star import of the capability alone must not need.
+    monkeypatch.setitem(sys.modules, "diagrid.agent.pydantic_ai.runner", None)
+    names: dict[str, Any] = {}
+    exec("from diagrid.agent.pydantic_ai import *", names)
+    assert {"DaprWorkflowDurability", "run_durable"} <= names.keys()
+    assert "DaprWorkflowAgentRunner" not in names
+
+
 def test_registers_the_agent_in_the_catalyst_agent_registry() -> None:
     agent = durable_agent()
     with mock.patch(
@@ -101,6 +116,31 @@ def test_workflow_runs_the_agent_on_its_task(workflow_input: dict[str, Any]) -> 
         "status": "completed",
     }
     assert workflows.activity_calls == ["weather-agent__model.request"]
+    workflows.close()
+
+
+def test_workflow_runs_the_agent_on_the_latest_user_message() -> None:
+    def echo(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompt = messages[-1].parts[-1]
+        return ModelResponse(parts=[TextPart(str(prompt.content))])
+
+    agent = Agent(
+        FunctionModel(echo), name="echo", capabilities=[DaprWorkflowDurability()]
+    )
+    runner = DaprWorkflowAgentRunner(agent)
+
+    workflows = InMemoryWorkflows(runner._workflow_runtime)
+    instance_id = workflows.schedule(
+        runner.workflow_name,
+        input={
+            "messages": [
+                {"role": "user", "content": "Weather in Tokyo?"},
+                {"role": "assistant", "content": "Sunny"},
+                {"role": "user", "content": "And in Osaka?"},
+            ]
+        },
+    )
+    assert workflows.output(instance_id)["final_response"] == "And in Osaka?"
     workflows.close()
 
 

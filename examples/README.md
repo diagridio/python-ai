@@ -51,6 +51,7 @@ Clone this repo and run any of these directly. Each subdirectory has its own REA
 | Smolagents | [`smolagents/`](smolagents/) — [README](smolagents/README.md) | Simple agent, crash recovery, retry |
 | HolmesGPT | [`holmesgpt/`](holmesgpt/) | CLI runner, SSE server, schedule + park + resume phases, ask test |
 | Verified identity | [`identity/`](identity/) — [README](identity/README.md) | Inbound token verification, typed caller, outbound identity propagation |
+| dapr-agents identity | [`durable_agent_identity/`](durable_agent_identity/) — [README](durable_agent_identity/README.md) | A `DurableAgent` run started as the user, with MCP tool calls made as that user |
 
 ## Shared prerequisites
 

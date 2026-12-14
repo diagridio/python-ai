@@ -87,7 +87,7 @@ class StrandsAdapter:
     the new request.
     """
 
-    def build_task(self, previous, payload: str) -> str:
+    def build_task(self, runner, previous, payload: str) -> str:
         return payload
 
     def start(self, runner, task: str, session_id: str):
@@ -114,7 +114,7 @@ class TranscriptAdapter:
     or step limit.
     """
 
-    def build_task(self, previous, payload: str) -> str:
+    def build_task(self, runner, previous, payload: str) -> str:
         return with_history(self, previous, payload)
 
 
@@ -185,7 +185,15 @@ class LangGraphAdapter(TranscriptAdapter):
     graph's input {"messages": [<user message>]}, stored in the channel state of
     the workflow input. Its output holds the final "messages" channel, whose last
     message is the agent's answer.
+
+    When the runner keeps the thread's state, a run on the session's thread starts
+    from the earlier turns, so the task is only the new request.
     """
+
+    def build_task(self, runner, previous, payload: str) -> str:
+        if runner._continue_threads and runner._thread_store is not None:
+            return payload
+        return with_history(self, previous, payload)
 
     def start(self, runner, task: str, session_id: str):
         graph_input = {"messages": [{"role": "user", "content": task}]}
@@ -244,8 +252,9 @@ def adapter_for(runner):
 def with_history(adapter, previous, payload: str) -> str:
     """Build the task for a new run as the session's transcript plus the new request.
 
-    WORKAROUND: the diagrid runners but Strands start every run with only the
-    task as its message list, so the agent remembers nothing between runs. This
+    WORKAROUND: the diagrid runners but Strands, and LangGraph's when it keeps no
+    thread state, start every run with only the task as its message list, so the
+    agent remembers nothing between runs. This
     carries the conversation in the task text instead: the previous run's task
     is already the transcript up to that run, so adding its answer and the new
     request gives the whole conversation, stored in Dapr with the run.
@@ -397,7 +406,7 @@ class AgentcoreRunner:
             if previous is None:
                 return reply(session_id, status="running")
         elif previous is None or previous.runtime_status.name not in UNFINISHED:
-            task = self._adapter.build_task(previous, payload)
+            task = self._adapter.build_task(self._runner, previous, payload)
             try:
                 # The run is scheduled on the stream's first step. The wait below
                 # follows it to the end.
