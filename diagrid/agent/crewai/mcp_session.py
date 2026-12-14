@@ -3,16 +3,18 @@
 
 """MCP tools that call their server as the run's user.
 
-CrewAI's HTTP transport sends a fixed ``headers`` dict through a client that
-follows redirects with those headers attached.  Here every listing and every
-tool call instead opens a fresh transport on
+CrewAI's HTTP and SSE transports send a fixed ``headers`` dict through a
+client that follows redirects with those headers attached.  Here every listing
+and every tool call to an ``MCPServerHTTP`` or ``MCPServerSSE`` instead opens a
+fresh transport on
 :func:`diagrid.identity.http.AsyncClient`, bound to the activity's workflow
 session.  That client sends the session only to the sidecar and only while a
 request stays on the origin first called, drops any credential header set on
 the server config, and raises a
 :class:`~diagrid.identity.errors.WorkflowSessionError` when the sidecar
 refuses the session.  The user's config is never changed, and concurrent runs
-never share a client.
+never share a client.  Stdio servers and plain string references cannot carry
+a session, so they are skipped with a warning.
 
 Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
 """
@@ -21,17 +23,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, List, Optional
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Any, AsyncIterator, List, Optional, Union
 
 import httpx2
 from crewai.mcp.client import MCPClient
-from crewai.mcp.config import MCPServerConfig, MCPServerHTTP
+from crewai.mcp.config import MCPServerConfig, MCPServerHTTP, MCPServerSSE
 from crewai.mcp.exceptions import find_transport_failure, raise_connection_failure
 from crewai.mcp.tool_resolver import MCPToolResolver
+from crewai.mcp.transports.base import TransportType
 from crewai.mcp.transports.http import HTTPTransport
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from crewai.utilities.logger import Logger
+from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from typing_extensions import Self
 
@@ -46,6 +50,12 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT_SECONDS = 30.0
 HTTP_TIMEOUT_SECONDS = 30.0
 SSE_READ_TIMEOUT_SECONDS = 300.0
+
+# The ``mcps`` entries that can call as the user: both reach a URL over HTTP.
+_SessionServer = Union[MCPServerHTTP, MCPServerSSE]
+_SESSION_SERVER_TYPES = (MCPServerHTTP, MCPServerSSE)
+_SESSION_SERVER_NAMES = "MCPServerHTTP and MCPServerSSE"
+_Streams = tuple[Any, Any]
 
 __all__ = [
     "SessionMCPTool",
@@ -75,23 +85,51 @@ def find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
     return None
 
 
-@asynccontextmanager
-async def _streams(
-    url: str, headers: dict[str, str], session: Optional[WorkflowSession]
-) -> AsyncIterator[Any]:
-    # streamable_http_client leaves a client it is given open, so close it here.
-    async with AsyncClient(
+def _identity_client(
+    headers: Optional[dict[str, Any]], session: Optional[WorkflowSession]
+) -> httpx2.AsyncClient:
+    return AsyncClient(
         auth=DiagridIdentityAuth(session),
         headers=headers,
         follow_redirects=True,
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, read=SSE_READ_TIMEOUT_SECONDS),
-    ) as http:
+    )
+
+
+@asynccontextmanager
+async def _http_streams(
+    url: str, headers: dict[str, str], session: Optional[WorkflowSession]
+) -> AsyncIterator[_Streams]:
+    # streamable_http_client leaves a client it is given open, so close it here.
+    async with _identity_client(headers, session) as http:
         # mcp 1.x annotates http_client as httpx.AsyncClient; 2.x uses httpx2.
         async with streamable_http_client(
             url,
             http_client=http,  # type: ignore[arg-type,unused-ignore]
-        ) as streams:
-            yield streams
+        ) as (read, write, _):
+            yield read, write
+
+
+@asynccontextmanager
+async def _sse_streams(
+    url: str, headers: dict[str, str], session: Optional[WorkflowSession]
+) -> AsyncIterator[_Streams]:
+    def client_factory(
+        headers: Optional[dict[str, Any]] = None,
+        timeout: Any = None,
+        auth: Any = None,
+    ) -> httpx2.AsyncClient:
+        # sse_client passes an httpx timeout and no auth; the identity client
+        # brings its own of both.  sse_client closes the client it opens.
+        return _identity_client(headers, session)
+
+    async with sse_client(
+        url,
+        headers=headers or None,
+        # mcp 1.x annotates the factory as returning httpx.AsyncClient.
+        httpx_client_factory=client_factory,  # type: ignore[arg-type,unused-ignore]
+    ) as streams:
+        yield streams
 
 
 class _SessionTransport(HTTPTransport):
@@ -106,12 +144,15 @@ class _SessionTransport(HTTPTransport):
         super().__init__(url=url, headers=headers)
         self._session = session
 
+    def _open_streams(self) -> AbstractAsyncContextManager[_Streams]:
+        return _http_streams(self.url, self.headers, self._session)
+
     async def connect(self) -> Self:
         if self._connected:
             return self
-        self._transport_context = _streams(self.url, self.headers, self._session)
+        self._transport_context = self._open_streams()
         try:
-            read, write, _ = await asyncio.wait_for(
+            read, write = await asyncio.wait_for(
                 self._transport_context.__aenter__(), timeout=CONNECT_TIMEOUT_SECONDS
             )
         except asyncio.CancelledError as e:
@@ -129,10 +170,28 @@ class _SessionTransport(HTTPTransport):
         return self
 
 
+class _SessionSSETransport(_SessionTransport):
+    """The SSE counterpart of :class:`_SessionTransport`.
+
+    mcp's SSE client posts each message to the endpoint the server names, and
+    refuses one on another origin, so the session never leaves the sidecar.
+    """
+
+    @property
+    def transport_type(self) -> TransportType:
+        return TransportType.SSE
+
+    def _open_streams(self) -> AbstractAsyncContextManager[_Streams]:
+        return _sse_streams(self.url, self.headers, self._session)
+
+
 def _session_transport(
-    server: MCPServerHTTP, session: Optional[WorkflowSession]
+    server: _SessionServer, session: Optional[WorkflowSession]
 ) -> tuple[_SessionTransport, str]:
-    transport = _SessionTransport(server.url, server.headers, session)
+    cls = (
+        _SessionSSETransport if isinstance(server, MCPServerSSE) else _SessionTransport
+    )
+    transport = cls(server.url, server.headers, session)
     return transport, MCPToolResolver._extract_server_name(server.url)
 
 
@@ -143,13 +202,15 @@ class _SessionResolver(MCPToolResolver):
     def _create_transport(  # type: ignore[override]
         mcp_config: MCPServerConfig,
     ) -> tuple[_SessionTransport, str]:
-        if not isinstance(mcp_config, MCPServerHTTP):
-            raise ValueError(f"only MCPServerHTTP runs as the user: {mcp_config!r}")
+        if not isinstance(mcp_config, _SESSION_SERVER_TYPES):
+            raise ValueError(
+                f"only {_SESSION_SERVER_NAMES} run as the user: {mcp_config!r}"
+            )
         return _session_transport(mcp_config, _current_workflow_session())
 
 
 class SessionMCPTool:
-    """An MCP tool from an ``MCPServerHTTP`` that calls as the run's user.
+    """An MCP tool from an HTTP or SSE server, called as the run's user.
 
     Run it inside an activity under
     :func:`diagrid.identity.workflow.workflow_session`.  When the sidecar
@@ -159,7 +220,7 @@ class SessionMCPTool:
 
     result_as_answer = False
 
-    def __init__(self, tool: MCPNativeTool, server: MCPServerHTTP) -> None:
+    def __init__(self, tool: MCPNativeTool, server: _SessionServer) -> None:
         self._tool = tool
         self._server = server
         self.name: str = tool.name
@@ -170,7 +231,7 @@ class SessionMCPTool:
         return f"SessionMCPTool({self.name!r})"
 
     @property
-    def server(self) -> MCPServerHTTP:
+    def server(self) -> _SessionServer:
         """The server config this tool was resolved from; never modified."""
         return self._server
 
@@ -203,21 +264,23 @@ class SessionMCPTool:
 
 
 def resolve_session_mcp_tools(agent: Any) -> List[SessionMCPTool]:
-    """List the tools of each ``MCPServerHTTP`` in ``agent.mcps``.
+    """List the tools of each HTTP and SSE server in ``agent.mcps``.
 
     Call it under :func:`diagrid.identity.workflow.workflow_session`: the
     listing carries the run's session, so a server that requires a user
     shows that user's tools.  A server that refuses or fails the listing is
-    skipped with a warning.  Other ``mcps`` entries are skipped.
+    skipped with a warning.  Other ``mcps`` entries, stdio servers and string
+    references, are skipped with a warning.
     ``cache_tools_list`` is ignored: CrewAI's cache is shared across users.
     """
     resolver = _SessionResolver(agent=agent, logger=Logger(verbose=False))
     tools: List[SessionMCPTool] = []
     for server in getattr(agent, "mcps", None) or []:
-        if not isinstance(server, MCPServerHTTP):
+        if not isinstance(server, _SESSION_SERVER_TYPES):
             logger.warning(
-                "skipping MCP server %r: only MCPServerHTTP runs as the user",
+                "skipping MCP server %r: only %s run as the user",
                 type(server).__name__,
+                _SESSION_SERVER_NAMES,
             )
             continue
         # CrewAI caches a listing per URL for every caller in the process, so
