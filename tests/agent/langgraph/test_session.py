@@ -29,7 +29,7 @@ from diagrid.agent.langgraph.models import (
     NodeConfig,
 )
 from diagrid.agent.langgraph.workflow import (
-    _SESSION_TOOL_ERRORS,
+    _session_tool_errors,
     agent_workflow,
     clear_registries,
     evaluate_condition_activity,
@@ -452,7 +452,73 @@ class TestRunOutput:
         ]
         assert session_types
         for error_type in session_types:
-            assert map_session_error(error_type()).tool_error in _SESSION_TOOL_ERRORS
+            assert map_session_error(error_type()).tool_error in _session_tool_errors()
+
+    def test_a_bare_session_error_puts_the_tool_error_in_the_output(self):
+        def node(state):
+            raise identity_errors.WorkflowSessionError()
+
+        register_node("tool", node)
+        failure = _task_failure(execute_node_activity, _node_input())
+        gen = agent_workflow(_workflow_ctx(), _graph_input())
+        gen.send(None)
+        with pytest.raises(StopIteration) as done:
+            gen.throw(failure)
+        output = done.value.value
+        assert output["status"] == "error"
+        assert identity_errors.WorkflowSessionError.description in output["error"]
+
+    def test_a_subclass_defined_later_is_recognised(self):
+        class LateSessionError(identity_errors.WorkflowSessionError):
+            status = 403
+            code = "late.code"
+            description = "a refusal defined after import"
+
+        tool_error = map_session_error(LateSessionError()).tool_error
+        assert tool_error in _session_tool_errors()
+
+    def test_the_error_names_the_refused_node(self):
+        register_node("tool", _refusing_node(403, {"error": "workflow.no_session"}))
+        with pytest.raises(Exception) as caught:
+            execute_node_activity(_Ctx(), _node_input())
+        details = helpers.new_failure_details(caught.value)
+        graph = GraphConfig(
+            name="g",
+            nodes=[
+                NodeConfig(name="a"),
+                NodeConfig(name="ok"),
+                NodeConfig(name="tool"),
+            ],
+            edges=[
+                EdgeConfig(source="a", target="ok"),
+                EdgeConfig(source="a", target="tool"),
+                EdgeConfig(source="ok", target="__end__"),
+                EdgeConfig(source="tool", target="__end__"),
+            ],
+            entry_point="a",
+        )
+        workflow_input = GraphWorkflowInput(
+            graph_config=graph, channel_state=ChannelState(values={"q": "x"})
+        ).to_dict()
+        scheduled: Dict[str, task.CompletableTask] = {}
+
+        def call_activity(activity, input, **kwargs):
+            scheduled[input["node_name"]] = task.CompletableTask()
+            return scheduled[input["node_name"]]
+
+        ctx = _workflow_ctx()
+        ctx.call_activity.side_effect = call_activity
+        gen = agent_workflow(ctx, workflow_input)
+        gen.send(None)
+        gen.send([ExecuteNodeOutput(node_name="a").to_dict()])
+        assert set(scheduled) == {"a", "ok", "tool"}
+        scheduled["ok"].complete(ExecuteNodeOutput(node_name="ok").to_dict())
+        scheduled["tool"].fail("activity failed", details)
+        with pytest.raises(StopIteration) as done:
+            gen.throw(scheduled["tool"].get_exception())
+        output = done.value.value
+        assert output["status"] == "error"
+        assert output["error"] == f"Node 'tool' failed: {details.errorMessage}"
 
     def test_other_failures_still_fail_the_run(self):
         def node(state):

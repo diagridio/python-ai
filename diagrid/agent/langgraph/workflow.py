@@ -11,6 +11,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Generator,
     List,
     Optional,
@@ -372,6 +373,17 @@ def agent_workflow(
             tool_error = _session_tool_error(exc)
             if tool_error is None:
                 raise
+            # when_all fails with the first failed task's own exception, so
+            # the task that raised it names the refused node.
+            failed_node = next(
+                (
+                    name
+                    for name, node_task in zip(nodes_to_execute, node_tasks)
+                    if node_task.is_failed and node_task.get_exception() is exc
+                ),
+                None,
+            )
+            prefix = f"Node '{failed_node}' failed" if failed_node else "Node failed"
             if not ctx.is_replaying:
                 _close_langsmith_parent_trace_async(config)
             return GraphWorkflowOutput(
@@ -379,7 +391,7 @@ def agent_workflow(
                 channel_state=channel_state,
                 steps=step,
                 status="error",
-                error=f"Node failed: {tool_error}",
+                error=f"{prefix}: {tool_error}",
             ).to_dict()
 
         # Collect outputs and check for errors
@@ -530,9 +542,9 @@ _NON_RETRYABLE_ERROR_TYPE = "NonRetryableError"
 
 
 def _session_error_types() -> Set[type]:
-    """Every concrete :class:`WorkflowSessionError` subclass, at any depth."""
+    """:class:`WorkflowSessionError` and every subclass of it, at any depth."""
     found: Set[type] = set()
-    pending = list(WorkflowSessionError.__subclasses__())
+    pending: List[type] = [WorkflowSessionError]
     while pending:
         error_type = pending.pop()
         found.add(error_type)
@@ -540,11 +552,17 @@ def _session_error_types() -> Set[type]:
     return found
 
 
-# The tool errors map_session_error can produce. They are fixed text, so a
-# non-retryable activity failure carrying one of them was refused its session.
-_SESSION_TOOL_ERRORS = frozenset(
-    map_session_error(error_type()).tool_error for error_type in _session_error_types()
-)
+def _session_tool_errors() -> FrozenSet[str]:
+    """The tool errors map_session_error can produce.
+
+    They are fixed text, so a non-retryable activity failure carrying one of
+    them was refused its session.  Built on each call, so a subclass defined
+    after this module loads is recognised too.
+    """
+    return frozenset(
+        map_session_error(error_type()).tool_error
+        for error_type in _session_error_types()
+    )
 
 
 def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
@@ -556,7 +574,7 @@ def _session_tool_error(failure: TaskFailedError) -> Optional[str]:
     if details.error_type != _NON_RETRYABLE_ERROR_TYPE:
         return None
     message = details.message
-    if message in _SESSION_TOOL_ERRORS:
+    if message in _session_tool_errors():
         return message
     return None
 
