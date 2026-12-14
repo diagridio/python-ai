@@ -31,7 +31,12 @@ MCP_SERVER, MCP_PATH = env("MCP_SERVER", "identity-tools"), env("MCP_PATH", "/mc
 MCP_URL = f"{SIDECAR}/v1.0/diagrid/mcp/{MCP_SERVER}{MCP_PATH}"
 HEADERS = {"dapr-api-token": env("DAPR_API_TOKEN", "")} if env("DAPR_API_TOKEN") else {}
 # A run starts as its caller only when the identity provider's issuer is pinned.
-OAUTH = OAuthConfig(issuer=env("OAUTH_ISSUER"), jwks_uri=env("OAUTH_JWKS_URI"))
+# Pin its audience too, or a token it issued for any other app is accepted.
+OAUTH = OAuthConfig(
+    issuer=env("OAUTH_ISSUER"),
+    audience=env("OAUTH_AUDIENCE"),
+    jwks_uri=env("OAUTH_JWKS_URI"),
+)
 
 
 def mcp_client_factory(auth: DiagridIdentityAuth) -> MCPClient:

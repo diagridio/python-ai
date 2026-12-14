@@ -54,7 +54,9 @@ MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
    `/mcp`) if the server serves MCP on another path. The app reaches it through
    the sidecar at `<sidecar>/v1.0/diagrid/mcp/$MCP_SERVER$MCP_PATH`.
 2. Set `OAUTH_ISSUER`, and `OAUTH_JWKS_URI` when the keys are not at
-   `$OAUTH_ISSUER/jwks.json`, to the identity provider the project federates. A
+   `$OAUTH_ISSUER/jwks.json`, to the identity provider the project federates,
+   and `OAUTH_AUDIENCE` to the audience its tokens for this app carry. Without
+   the audience, a token the provider issued for any other app is accepted. A
    run starts as its caller only when that issuer is pinned; otherwise it starts
    with no user.
 3. After `uv sync --all-packages --extra strands --extra identity`, start the app:
