@@ -475,7 +475,7 @@ class TestNodeActivityNames(_RunnerTestCase):
 class TestServeRoutes(_RunnerTestCase):
     """The app built by ``serve()`` exposes health routes next to ``/agent/run``."""
 
-    def _serve_app(self) -> Any:
+    def _serve_app(self, oauth: Any = None) -> Any:
         graph = StateGraph(_Value)
         graph.add_node("node", lambda state: {"value": 1})
         graph.add_edge(START, "node")
@@ -506,7 +506,7 @@ class TestServeRoutes(_RunnerTestCase):
                 "uvicorn.run", side_effect=lambda app, **kw: captured.update(app=app)
             ),
         ):
-            runner.serve(port=5001)
+            runner.serve(port=5001, oauth=oauth)
         self.runner = runner
         return captured["app"]
 
@@ -551,6 +551,23 @@ class TestServeRoutes(_RunnerTestCase):
                 resp = client.get("/agent/run/wf-1")
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.json()["status"], "COMPLETED")
+
+    def test_health_routes_skip_oauth_middleware(self):
+        # Platform probes carry no user token: with oauth on, the health
+        # routes must still answer 200 while /agent/run refuses the call.
+        from fastapi.testclient import TestClient
+
+        from diagrid.identity import OAuthConfig
+
+        app = self._serve_app(oauth=OAuthConfig(require_auth=True))
+        with TestClient(app) as client:
+            for path in ("/", "/healthz"):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 200, path)
+                self.assertEqual(resp.json(), {"status": "ok"})
+
+            resp = client.post("/agent/run", json={"task": "hi"})
+            self.assertEqual(resp.status_code, 401)
 
 
 @mock.patch("diagrid.agent.core.workflow.runner.DaprWorkflowClient")
