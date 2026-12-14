@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Tuple
+from typing import List, Tuple
 from unittest import mock
 
 import pytest
@@ -41,15 +41,23 @@ def _run(port: str, wait: bool) -> str:
         runtime=mock.MagicMock(),
         mcp=AgentMCPConfig(enabled=False),
     )
-    runner = AgentRunner(wf_client=workflow_client(host="127.0.0.1", port=port))
+    client = workflow_client(host="127.0.0.1", port=port)
+    runner = AgentRunner(wf_client=client)
     try:
         return asyncio.run(runner.run(agent, TASK, wait=wait, log=False))
     finally:
         runner.shutdown()
+        # The runner leaves a client it was handed open.
+        client.close()
 
 
-def _calls_with_token(sidecar: FakeSidecar) -> list:
-    return [name for name, md in sidecar.calls if USER_TOKEN_METADATA in md]
+def _calls_with_token(sidecar: FakeSidecar) -> List[str]:
+    """The calls that sent the user's token, under its own key or any other."""
+    return [
+        name
+        for name, md in sidecar.calls
+        if USER_TOKEN_METADATA in md or FRESH in md.values()
+    ]
 
 
 def test_run_inside_acting_as_sends_the_token_only_on_start(
