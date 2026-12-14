@@ -1,5 +1,4 @@
 import base64
-import json
 import logging
 import os
 import time
@@ -909,7 +908,7 @@ class TestUnknownKeyTypes:
 
     def test_rs256_token_verifies_when_the_key_set_also_holds_an_akp_key(self):
         private_key = _generate_rsa_keypair()
-        rsa_jwk = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+        rsa_jwk = RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
         rsa_jwk.update({"kid": "rsa", "alg": "RS256", "use": "sig"})
         # The unknown key comes first, so a library that stops at it never
         # reaches the RSA key.
