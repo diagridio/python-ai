@@ -1433,6 +1433,7 @@ all = [
     { name = "deepagents" },
     { name = "fastapi" },
     { name = "google-adk" },
+    { name = "grpcio" },
     { name = "httpx2" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
@@ -1492,6 +1493,7 @@ holmesgpt = [
     { name = "dapr", extra = ["fastapi", "langgraph", "strands"], marker = "extra == 'extra-7-diagrid-holmesgpt'" },
     { name = "dapr-agents" },
     { name = "fastapi" },
+    { name = "grpcio" },
     { name = "holmesgpt" },
     { name = "httpx2" },
     { name = "langgraph" },
@@ -1501,6 +1503,7 @@ holmesgpt = [
     { name = "uvicorn" },
 ]
 identity = [
+    { name = "grpcio" },
     { name = "httpx2" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "starlette" },
@@ -1604,6 +1607,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'agent-core'", specifier = ">=0.129.0" },
     { name = "google-adk", marker = "extra == 'adk'", specifier = ">=1.32.0,<3" },
     { name = "grpcio", specifier = ">=1.83.0" },
+    { name = "grpcio", marker = "extra == 'identity'", specifier = ">=1.81.1" },
     { name = "holmesgpt", marker = "extra == 'holmesgpt'", specifier = ">=0.26.0" },
     { name = "httpx2", marker = "extra == 'identity'", specifier = ">=2.12" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.3.2" },
