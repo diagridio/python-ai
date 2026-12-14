@@ -12,6 +12,7 @@ Each tool call becomes a separate Dapr workflow activity, providing:
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
 from typing import Any, Generator, Optional
@@ -114,6 +115,8 @@ class DurableAgent:
         self._workflow_client: Any = None
         self._workflow_func: Any = None  # Reference to the registered workflow function
         self._initialized = False
+        # Concurrent first calls must not register or start the runtime twice.
+        self._start_lock = threading.Lock()
 
     def start(self) -> None:
         """Start this agent's workflow worker without running a task.
@@ -122,11 +125,16 @@ class DurableAgent:
         runtime in this process, and creates the workflow client.  Running a
         task starts it when needed; call it yourself to have the worker
         running before the first task, for example when a server starts.
-        Calling it again does nothing.
+        Calling it again does nothing, from any thread.
         """
         if self._initialized:
             return
+        with self._start_lock:
+            if self._initialized:
+                return
+            self._start()
 
+    def _start(self) -> None:
         from dapr.ext.workflow import WorkflowRuntime, DaprWorkflowClient
 
         agent = self._agent

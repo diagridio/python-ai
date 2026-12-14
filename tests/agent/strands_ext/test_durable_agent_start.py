@@ -110,3 +110,23 @@ def test_start_runs_the_worker_without_running_a_task(
     assert durable("hi") == RESULT
     runtime.start.assert_called_once()
     assert len(sidecar.metadata_of(START)) == 1
+
+
+def test_concurrent_first_calls_start_the_worker_once(
+    sidecar: FakeSidecar, runtime: MagicMock
+) -> None:
+    durable = DurableAgent(_agent(), name="who")
+    barrier = threading.Barrier(8)
+
+    def go() -> None:
+        barrier.wait()
+        durable.start()
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    runtime.start.assert_called_once()
+    runtime.register_workflow.assert_called_once()
