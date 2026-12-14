@@ -22,6 +22,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.runtime import Runtime
 
 from diagrid.agent.langgraph import DaprWorkflowGraphRunner
+from diagrid.identity.workflow import SESSION_PROPAGATION
 from diagrid.agent.langgraph.models import (
     ChannelState,
     GraphWorkflowInput,
@@ -55,6 +56,9 @@ class _ActivityCtx:
     workflow_id = "wf-test"
     task_id = 1
 
+    def get_propagated_history(self):
+        return None
+
 
 def _activity_registry(runner: DaprWorkflowGraphRunner) -> Any:
     """The durabletask registry behind the runner's ``WorkflowRuntime``.
@@ -87,11 +91,20 @@ class _InlineWorkflowContext:
         self._registry = _activity_registry(runner)
         self._patched = patched
         self.scheduled: List[str] = []
+        self.propagations: List[Any] = []
 
     def is_patched(self, patch_name: str) -> bool:
         return self._patched
 
-    def call_activity(self, activity: Any, *, input: Any, retry_policy: Any = None):
+    def call_activity(
+        self,
+        activity: Any,
+        *,
+        input: Any,
+        retry_policy: Any = None,
+        propagation: Any = None,
+    ):
+        self.propagations.append(propagation)
         if isinstance(activity, str):
             registered = self._registry.get_activity(activity)
             if registered is None:
@@ -418,6 +431,7 @@ class TestNodeActivityNames(_RunnerTestCase):
         self.assertEqual(
             ctx.scheduled, ["check_venues", "compare_options", "confirm_booking"]
         )
+        self.assertEqual(ctx.propagations, [SESSION_PROPAGATION] * 3)
 
     def test_instance_started_before_the_patch_keeps_the_generic_activity(self):
         runner = DaprWorkflowGraphRunner(

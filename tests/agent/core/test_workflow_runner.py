@@ -4,6 +4,7 @@
 """Tests for BaseWorkflowRunner."""
 
 import asyncio
+import inspect
 from typing import Any, AsyncIterator
 from unittest import TestCase, mock
 
@@ -22,6 +23,15 @@ def assert_client_built(
     [interceptor] = kwargs["interceptors"]
     assert isinstance(interceptor, UserTokenStartInterceptor)
     assert interceptor._require_user is require_user
+
+
+# DaprWorkflowClient as released before it took ``interceptors=``.
+_OLD_CLIENT_SIGNATURE = inspect.Signature(
+    [
+        inspect.Parameter("host", inspect.Parameter.KEYWORD_ONLY, default=None),
+        inspect.Parameter("port", inspect.Parameter.KEYWORD_ONLY, default=None),
+    ]
+)
 
 
 class ConcreteRunner(BaseWorkflowRunner):
@@ -75,6 +85,27 @@ class TestBaseWorkflowRunnerLifecycle(TestCase):
 
         self.assertTrue(runner.require_user)
         assert_client_built(mock_client_cls, require_user=True)
+
+    def test_dapr_without_interceptors_starts_without_require_user(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_client_cls.__signature__ = _OLD_CLIENT_SIGNATURE
+        runner = ConcreteRunner()
+        runner.start()
+
+        self.assertTrue(runner.is_running)
+        self.assertNotIn("interceptors", mock_client_cls.call_args.kwargs)
+
+    def test_dapr_without_interceptors_refuses_require_user(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_client_cls.__signature__ = _OLD_CLIENT_SIGNATURE
+        runner = ConcreteRunner(require_user=True)
+
+        with self.assertRaisesRegex(RuntimeError, "interceptors"):
+            runner.start()
+        mock_runtime_cls.return_value.start.assert_not_called()
+        self.assertFalse(runner.is_running)
 
     def test_require_user_setter_after_start_is_refused(
         self, mock_runtime_cls, mock_client_cls
