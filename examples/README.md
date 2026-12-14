@@ -11,7 +11,7 @@ Two ways to get started with Diagrid Catalyst — pick whichever fits your goal.
 
 ## Managed quickstart templates
 
-Bootstrap a complete project (Catalyst project, AppID, local kind cluster, Helm chart, framework template) in one command. Cloned from [`diagridio/catalyst-quickstarts`](https://github.com/diagridio/catalyst-quickstarts).
+Bootstrap a complete project (Catalyst project, AppID, local kind cluster, Helm chart, framework template) in one command. Cloned from [`diagrid-labs/diagrid-quickstarts`](https://github.com/diagrid-labs/diagrid-quickstarts).
 
 ```bash
 diagridpy init my-project --framework <framework>
