@@ -35,6 +35,8 @@ workflow client carries the start interceptor, inside
 
 The runner's client makes the start, so only ``StartInstance`` carries the
 user's token; the runner's other calls, and the agent's own client, send none.
+Open the block around the run only: a ``subscribe()`` or ``serve()``
+called inside it could start later runs as that user.
 
 Needs dapr-agents 1.2.0 or later, the first release with ``tool_call_headers``.
 """

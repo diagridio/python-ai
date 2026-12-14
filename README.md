@@ -338,7 +338,9 @@ with acting_as(user_token):
 The runner's client makes the start, so `StartInstance` carries the user's token and
 none of the runner's other calls do. The agent's own workflow client, which schedules
 workflow-backed tool runs and answers approvals, needs no interceptor: it never
-starts the user's run. [`examples/durable_agent_identity`](https://github.com/diagridio/python-ai/tree/main/examples/durable_agent_identity)
+starts the user's run. Open the block around the run only: a `subscribe()` or
+`serve()` called inside it could start later runs as that user.
+[`examples/durable_agent_identity`](https://github.com/diagridio/python-ai/tree/main/examples/durable_agent_identity)
 wires the whole thing.
 
 A refused session is not mapped to a non-retryable failure here: `DurableAgent`
