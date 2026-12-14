@@ -16,6 +16,11 @@ refuses the session.  The user's config is never changed, and concurrent runs
 never share a client.  Stdio servers and plain string references cannot carry
 a session, so they are skipped with a warning.
 
+Over SSE, a session refused on the event stream raises as over HTTP, but mcp's
+``sse_client`` logs and drops an error on a message post.  A session refused
+there, or a message endpoint the sidecar does not route, surfaces as CrewAI's
+MCP timeout, an ordinary tool failure, not as a ``WorkflowSessionError``.
+
 Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
 """
 
