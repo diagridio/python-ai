@@ -22,12 +22,16 @@ import httpx2
 
 from diagrid.identity.errors import WorkflowSessionError, _session_error_for
 from diagrid.identity.outbound import USER_TOKEN_HEADER, _outbound_identity_headers
-from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
+from diagrid.identity.workflow import (
+    EXECUTION_HEADER,
+    SESSION_HEADER,
+    WorkflowSession,
+    _current_workflow_session,
+    _session_headers,
+)
 
 logger = logging.getLogger(__name__)
 
-SESSION_HEADER = "x-diagrid-workflow-session"
-EXECUTION_HEADER = "x-diagrid-workflow-execution"
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
 
@@ -79,7 +83,7 @@ def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool
 
 def _credential_headers(session: Optional[WorkflowSession]) -> Dict[str, str]:
     if session is not None:
-        return {SESSION_HEADER: session.grant, EXECUTION_HEADER: session.execution_id}
+        return _session_headers(session)
     return _outbound_identity_headers()
 
 
