@@ -42,7 +42,8 @@ The MCP server is reached through the sidecar's MCP route,
 `<sidecar>/v1.0/diagrid/mcp/$MCP_SERVER$MCP_PATH` (`identity-tools` and `/mcp` by
 default). `DAPR_API_TOKEN`, when set, is sent as `dapr-api-token`, which a
 Catalyst-hosted sidecar requires. The LLM is dapr-agents' default, the sidecar's
-conversation component.
+conversation component. The task asks the agent to call a `whoami` tool, so the
+server should offer one.
 
 ## Run it
 
@@ -74,5 +75,9 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
 The run should print the tool's answer for that user. Run it again without
 `USER_TOKEN` and the tool call should be refused.
 
-The agent lists its tools once, at startup, before any run and with no user. A
-server that refuses that handshake leaves the agent with no tools.
+The agent connects and lists its tools once, at startup, before any run and with
+no user. If the server refuses that listing, `connect_streamable_http` raises and
+the example exits before it starts a run. The sidecar refuses every request
+without a user to a server with `requireUser: true`, the listing included, so
+against such a server this run stops at startup until the listing is let through
+without a user.
