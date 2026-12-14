@@ -65,8 +65,14 @@ MCP tool calls that act as the caller of `GET /ask`. Run it against OneBox with
    diagrid dev run --id strands-mcp-user --app-port 8080 -- python3 mcp_as_user.py
    ```
 
-4. Call `GET /ask?task=...` through the sidecar as a signed-in user, so the
-   request carries `X-Diagrid-User-Token`. A call with no user gets 401.
+4. Call the app directly, not through the sidecar, with the user's identity
+   provider access token. The sidecar's inbound token exchange would replace it
+   with a dataplane token, which the pinned issuer rejects. A call with no user
+   gets 401.
+
+   ```bash
+   curl -H "X-Diagrid-User-Token: <access token>" "http://127.0.0.1:8080/ask?task=Who+am+I"
+   ```
 
 The app starts the agent's workflow worker with `durable.start()`, then runs
 each request with `durable(task)` inside `acting_as_verified_caller(...)`. The
