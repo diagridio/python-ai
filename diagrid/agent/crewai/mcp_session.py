@@ -16,14 +16,13 @@ refuses the session.  The user's config is never changed, and concurrent runs
 never share a client.  Stdio servers and plain string references cannot carry
 a session, so they are skipped with a warning.
 
-Over SSE, a session refused on the event stream raises as over HTTP, but mcp's
-``sse_client`` logs and drops an error on a message post.  A session refused
+Over SSE, the message endpoint a server names on its own root is kept under
+the sidecar route the stream was opened on, or refused at connect when the
+route cannot reach it (see :mod:`diagrid.agent.crewai.sse_endpoint`).  A
+session refused on the event stream raises as over HTTP, but mcp's
+``sse_client`` logs and drops an error on a message post, so a session refused
 there surfaces as CrewAI's MCP timeout, an ordinary tool failure, not as a
-``WorkflowSessionError``.  A message endpoint outside the directory of the URL
-the client connected to, such as a stock FastMCP server's ``/messages/``
-behind ``/v1.0/invoke/<app>/method/sse``, is never sent to: it is logged, and
-a tool call raises :class:`MisroutedEndpointError` once CrewAI's MCP timeout
-ends it.
+``WorkflowSessionError``.
 
 Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
 """
@@ -33,8 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable, List, Optional, Union
-from urllib.parse import urljoin, urlsplit
+from typing import Any, AsyncIterator, Callable, List, Optional, Union
 
 import httpx2
 from crewai.mcp.client import MCPClient
@@ -49,6 +47,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from typing_extensions import Self
 
+from diagrid.agent.crewai.sse_endpoint import EndpointGuard
 from diagrid.identity.auth import DiagridIdentityAuth
 from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.http import AsyncClient
@@ -68,7 +67,6 @@ _SESSION_SERVER_NAMES = "MCPServerHTTP and MCPServerSSE"
 _Streams = tuple[Any, Any]
 
 __all__ = [
-    "MisroutedEndpointError",
     "SessionMCPTool",
     "find_session_error",
     "resolve_session_mcp_tools",
@@ -99,14 +97,14 @@ def find_session_error(error: BaseException) -> Optional[WorkflowSessionError]:
 def _identity_client(
     headers: Optional[dict[str, Any]],
     session: Optional[WorkflowSession],
-    **kwargs: Any,
+    response_hooks: Optional[list[Callable[[httpx2.Response], Any]]] = None,
 ) -> httpx2.AsyncClient:
     return AsyncClient(
         auth=DiagridIdentityAuth(session),
         headers=headers,
         follow_redirects=True,
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, read=SSE_READ_TIMEOUT_SECONDS),
-        **kwargs,
+        event_hooks={"response": response_hooks or []},
     )
 
 
@@ -124,53 +122,11 @@ async def _http_streams(
             yield read, write
 
 
-class MisroutedEndpointError(ValueError):
-    """An SSE server named a message endpoint outside the URL it was reached at.
-
-    Behind service invocation that URL is
-    ``http://<sidecar>/v1.0/invoke/<app>/method/<path>``, and the sidecar
-    routes only paths under its directory.  A stock FastMCP server names
-    ``/messages/``, which resolves to the sidecar's root instead.
-    """
-
-
-def _message_prefix(url: str) -> str:
-    """The path a message endpoint must stay under: *url*'s directory."""
-    return urlsplit(urljoin(url, ".")).path
-
-
-def _endpoint_check(
-    url: str, misrouted: Optional[List[MisroutedEndpointError]]
-) -> Callable[[httpx2.Request], Awaitable[None]]:
-    prefix = _message_prefix(url)
-
-    async def check(request: httpx2.Request) -> None:
-        # sse_client only POSTs, to the endpoint the server named.
-        if request.method != "POST" or request.url.path.startswith(prefix):
-            return
-        error = MisroutedEndpointError(
-            f"MCP server {url} names its message endpoint {request.url.path}, "
-            f"outside {prefix}: have the server name its message endpoint "
-            f"under {prefix}"
-        )
-        # sse_client logs and drops an error on a message post, so record it
-        # for the tool call to raise instead of CrewAI's MCP timeout.
-        logger.error("%s", error)
-        if misrouted is not None:
-            misrouted.append(error)
-        raise error
-
-    return check
-
-
 @asynccontextmanager
 async def _sse_streams(
-    url: str,
-    headers: dict[str, str],
-    session: Optional[WorkflowSession],
-    misrouted: Optional[List[MisroutedEndpointError]] = None,
+    url: str, headers: dict[str, str], session: Optional[WorkflowSession]
 ) -> AsyncIterator[_Streams]:
-    check = _endpoint_check(url, misrouted)
+    endpoint = EndpointGuard(url)
 
     def client_factory(
         headers: Optional[dict[str, Any]] = None,
@@ -179,15 +135,20 @@ async def _sse_streams(
     ) -> httpx2.AsyncClient:
         # sse_client passes an httpx timeout and no auth; the identity client
         # brings its own of both.  sse_client closes the client it opens.
-        return _identity_client(headers, session, event_hooks={"request": [check]})
+        return _identity_client(headers, session, [endpoint.hook])
 
-    async with sse_client(
-        url,
-        headers=headers or None,
-        # mcp 1.x annotates the factory as returning httpx.AsyncClient.
-        httpx_client_factory=client_factory,  # type: ignore[arg-type,unused-ignore]
-    ) as streams:
-        yield streams
+    try:
+        async with sse_client(
+            url,
+            headers=headers or None,
+            # mcp 1.x annotates the factory as returning httpx.AsyncClient.
+            httpx_client_factory=client_factory,  # type: ignore[arg-type,unused-ignore]
+        ) as streams:
+            yield streams
+    except (Exception, BaseExceptionGroup) as e:
+        # Set only when the stream ended before naming a routable endpoint.
+        endpoint.raise_for_error(e)
+        raise
 
 
 class _SessionTransport(HTTPTransport):
@@ -198,11 +159,9 @@ class _SessionTransport(HTTPTransport):
         url: str,
         headers: Optional[dict[str, str]],
         session: Optional[WorkflowSession],
-        misrouted: Optional[List[MisroutedEndpointError]] = None,
     ) -> None:
         super().__init__(url=url, headers=headers)
         self._session = session
-        self._misrouted = misrouted
 
     def _open_streams(self) -> AbstractAsyncContextManager[_Streams]:
         return _http_streams(self.url, self.headers, self._session)
@@ -235,8 +194,8 @@ class _SessionSSETransport(_SessionTransport):
 
     mcp's SSE client posts each message to the endpoint the server names, and
     refuses one on another origin, so the session never leaves the sidecar.
-    One outside the connected URL's directory is refused here, before it is
-    sent, and added to *misrouted*.
+    That endpoint is first moved under the sidecar route the stream was opened
+    on, which keeps it on the same origin.
     """
 
     @property
@@ -244,18 +203,16 @@ class _SessionSSETransport(_SessionTransport):
         return TransportType.SSE
 
     def _open_streams(self) -> AbstractAsyncContextManager[_Streams]:
-        return _sse_streams(self.url, self.headers, self._session, self._misrouted)
+        return _sse_streams(self.url, self.headers, self._session)
 
 
 def _session_transport(
-    server: _SessionServer,
-    session: Optional[WorkflowSession],
-    misrouted: Optional[List[MisroutedEndpointError]] = None,
+    server: _SessionServer, session: Optional[WorkflowSession]
 ) -> tuple[_SessionTransport, str]:
     cls = (
         _SessionSSETransport if isinstance(server, MCPServerSSE) else _SessionTransport
     )
-    transport = cls(server.url, server.headers, session, misrouted)
+    transport = cls(server.url, server.headers, session)
     return transport, MCPToolResolver._extract_server_name(server.url)
 
 
@@ -304,20 +261,15 @@ class SessionMCPTool:
         """The tool's name on its server."""
         return self._tool.original_tool_name
 
-    def _new_client(
-        self,
-        session: Optional[WorkflowSession],
-        misrouted: Optional[List[MisroutedEndpointError]] = None,
-    ) -> MCPClient:
-        transport, _ = _session_transport(self._server, session, misrouted)
+    def _new_client(self, session: Optional[WorkflowSession]) -> MCPClient:
+        transport, _ = _session_transport(self._server, session)
         # CrewAI's tool-list cache is keyed by URL alone, so it is never used.
         return MCPClient(transport=transport, cache_tools_list=False)
 
     def _run(self, **kwargs: Any) -> Any:
         session = _current_workflow_session()
-        misrouted: List[MisroutedEndpointError] = []
         call = MCPNativeTool(
-            client_factory=lambda: self._new_client(session, misrouted),
+            client_factory=lambda: self._new_client(session),
             tool_name=self._tool.original_tool_name,
             tool_schema={"description": self.description},
             server_name=self._tool.server_name,
@@ -329,9 +281,6 @@ class SessionMCPTool:
             refused = find_session_error(exc)
             if refused is not None:
                 raise refused from None
-            if misrouted:
-                # The call failed on CrewAI's timeout; this is why.
-                raise misrouted[0] from exc
             raise
 
 

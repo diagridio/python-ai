@@ -3,7 +3,6 @@
 
 """MCP tool calls through a local fake sidecar that serves an MCP server."""
 
-import functools
 import json
 import socket
 import threading
@@ -13,13 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import uvicorn
 from crewai import Agent
-from crewai.mcp.client import MCPClient
 from crewai.mcp.config import MCPServerHTTP, MCPServerSSE
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 from mcp.server.fastmcp import Context, FastMCP
 
-from diagrid.agent.crewai import mcp_session
 from diagrid.agent.crewai.mcp_session import SessionMCPTool, resolve_session_mcp_tools
 from diagrid.agent.crewai.models import ExecuteToolInput, ExecuteToolOutput, ToolCall
 from diagrid.agent.crewai.workflow import (
@@ -46,20 +43,14 @@ SSE_MESSAGES_PREFIX = "/messages/"
 # Servers that refuse a caller with no user.
 USER_PATHS = ("/user-mcp", "/user-sse")
 REDIRECT_PREFIX = "/redirect"
-# Service invocation: the sidecar strips the prefix and calls the app.  A
-# stock FastMCP server names /messages/, at the sidecar's root; the rooted app
-# is served with root_path set, so it names its endpoint under the prefix.
-INVOKE_PREFIX = "/v1.0/invoke/"
-STOCK_APP, ROOTED_APP = "stock", "rooted"
-
-
-def _invoked(scope):
-    """*scope* as the invoked app sees it, or ``None`` if not service invocation."""
-    if not scope["path"].startswith(INVOKE_PREFIX):
-        return None
-    app_id, _, rest = scope["path"].removeprefix(INVOKE_PREFIX).partition("/method")
-    root = f"{INVOKE_PREFIX}{app_id}/method" if app_id == ROOTED_APP else ""
-    return {**scope, "path": rest, "raw_path": rest.encode(), "root_path": root}
+# The sidecar's routes to another app: service invocation hands the app the
+# path after the route, and the MCP route joins it onto the server's own URL.
+INVOKE_ROUTE = "/v1.0/invoke/mcp/method"
+MCP_ROUTE = "/v1.0/diagrid/mcp/sse-server"
+# An app served with its root_path set to the route names its endpoint under it.
+ROOTED_INVOKE_ROUTE = "/v1.0/invoke/rooted/method"
+# Well under CrewAI's 30-second MCP timeout.
+FAIL_FAST_SECONDS = 10
 
 
 def _whoami(ctx: Context) -> str:
@@ -79,10 +70,16 @@ def _fake_sidecar(off_origin_hits):
     sse_server = FastMCP("fake-sse")
     sse_server.tool(name="whoami")(_whoami)
     sse_app = sse_server.sse_app()
+    # Each route reaches its own server, so a message posted to the sidecar's
+    # root names a session that server never opened.
+    routed_sse_apps = {}
+    for route in (INVOKE_ROUTE, ROOTED_INVOKE_ROUTE, MCP_ROUTE):
+        routed = FastMCP(f"fake-sse{route}")
+        routed.tool(name="whoami")(_whoami)
+        routed_sse_apps[route] = routed.sse_app()
 
     async def app(scope, receive, send):
         if scope["type"] == "http":
-            scope = _invoked(scope) or scope
             headers = dict(scope["headers"])
             grant = headers.get(SESSION_HEADER.encode())
             if headers.get(b"host", b"").startswith(OTHER_HOST.encode()):
@@ -117,6 +114,25 @@ def _fake_sidecar(off_origin_hits):
                     {"type": "http.response.start", "status": 403, "headers": json_type}
                 )
                 await send({"type": "http.response.body", "body": NO_SESSION})
+                return
+            for route, root in (
+                (INVOKE_ROUTE, ""),
+                (ROOTED_INVOKE_ROUTE, ROOTED_INVOKE_ROUTE),
+            ):
+                if scope["path"].startswith(route + "/"):
+                    path = scope["path"].removeprefix(route)
+                    routed_scope = {
+                        **scope,
+                        "path": path,
+                        "raw_path": path.encode(),
+                        "root_path": root,
+                    }
+                    await routed_sse_apps[route](routed_scope, receive, send)
+                    return
+            if scope["path"].startswith(MCP_ROUTE):
+                path = SSE_PATH + scope["path"].removeprefix(MCP_ROUTE)
+                routed_scope = {**scope, "path": path, "raw_path": path.encode()}
+                await routed_sse_apps[MCP_ROUTE](routed_scope, receive, send)
                 return
             if _is_sse(scope["path"]):
                 if not scope["path"].startswith(SSE_MESSAGES_PREFIX):
@@ -303,48 +319,62 @@ def test_user_server_lists_tools_only_as_the_user(
     assert seen[SESSION_HEADER] == "grant-u"
 
 
-def _invoked_sse_tool(sidecar_url, monkeypatch, app_id):
-    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
-    # Shorten CrewAI's 30-second MCP timeout, which ends a misrouted call.
-    monkeypatch.setattr(
-        mcp_session, "MCPClient", functools.partial(MCPClient, connect_timeout=2)
-    )
+def _register_sse_whoami(url):
     native = MCPNativeTool(
         client_factory=lambda: pytest.fail("the shared client factory was used"),
         tool_name="whoami",
         tool_schema={"description": "who am I"},
         server_name="fake",
     )
-    url = f"{sidecar_url}{INVOKE_PREFIX}{app_id}/method{SSE_PATH}"
     clear_tool_registry()
     register_tool("whoami", SessionMCPTool(native, MCPServerSSE(url=url)))
 
 
 @pytest.fixture
-def invoked_registry():
+def sse_routes(sidecar_url, monkeypatch):
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
     yield
     clear_tool_registry()
 
 
-def test_sse_endpoint_under_the_invoked_method_is_called(
-    sidecar_url, monkeypatch, invoked_registry
-):
-    _invoked_sse_tool(sidecar_url, monkeypatch, ROOTED_APP)
+def test_sse_behind_service_invocation_posts_under_the_route(sidecar_url, sse_routes):
+    _register_sse_whoami(f"{sidecar_url}{INVOKE_ROUTE}{SSE_PATH}")
+    seen = _call(SessionCtx("grant-a", "exec-a"))
+    assert (seen[SESSION_HEADER], seen[EXECUTION_HEADER]) == ("grant-a", "exec-a")
+
+
+def test_sse_endpoint_already_under_the_route_is_kept(sidecar_url, sse_routes):
+    _register_sse_whoami(f"{sidecar_url}{ROOTED_INVOKE_ROUTE}{SSE_PATH}")
     seen = _call(SessionCtx("grant-a", "exec-a"))
     assert seen[SESSION_HEADER] == "grant-a"
 
 
-def test_sse_endpoint_outside_the_invoked_method_fails_clearly(
-    sidecar_url, monkeypatch, invoked_registry, caplog
+def test_sse_listing_behind_service_invocation(sidecar_url, sse_routes):
+    url = f"{sidecar_url}{INVOKE_ROUTE}{SSE_PATH}"
+    agent = Agent(
+        role="r",
+        goal="g",
+        backstory="b",
+        llm="openai/gpt-4o-mini",
+        mcps=[MCPServerSSE(url=url)],
+    )
+    with workflow_session(SessionCtx("grant-a", "exec-a")):
+        (tool,) = resolve_session_mcp_tools(agent)
+        seen = json.loads(tool._run())
+    assert seen[SESSION_HEADER] == "grant-a"
+
+
+def test_sse_behind_the_mcp_route_fails_fast_naming_the_endpoint(
+    sidecar_url, sse_routes
 ):
-    _invoked_sse_tool(sidecar_url, monkeypatch, STOCK_APP)
+    _register_sse_whoami(f"{sidecar_url}{MCP_ROUTE}")
     payload = ExecuteToolInput(
         tool_call=ToolCall(id="c1", name="whoami", args={}),
         agent_role="r",
         session_id="s",
     ).to_dict()
+    started = time.monotonic()
     output = execute_tool_activity(SessionCtx("grant-a", "exec-a"), payload)
+    assert time.monotonic() - started < FAIL_FAST_SECONDS
     error = ExecuteToolOutput.from_dict(output).tool_result.error
-    prefix = f"{INVOKE_PREFIX}{STOCK_APP}/method/"
-    assert error and SSE_MESSAGES_PREFIX in error and prefix in error, error
-    assert any(SSE_MESSAGES_PREFIX in r.getMessage() for r in caplog.records)
+    assert error and SSE_MESSAGES_PREFIX in error and "service invocation" in error
