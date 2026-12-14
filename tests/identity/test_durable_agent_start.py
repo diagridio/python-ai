@@ -40,9 +40,7 @@ RUN_TIMEOUT_SECONDS = 10
 FRESH = jwt_with(aud=API_AUDIENCE, iat=time.time())
 
 
-def _run(
-    port: str, wait: bool, then: Optional[Callable[[Any], None]] = None
-) -> str:
+def _run(port: str, wait: bool, then: Optional[Callable[[Any], None]] = None) -> str:
     """Run the agent through a runner on the interceptor client.
 
     *then*, when given, makes further calls on that client after the run.
