@@ -56,8 +56,9 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
 ```
 
 The token must come from the identity provider the project federates. Leave
-`USER_TOKEN` unset to start the run with no user: against an MCP server that
-requires a user, the tool call is then refused.
+`USER_TOKEN` unset to start the run with no user. Against an MCP server that
+requires a user, the example then exits at startup, when its tool listing is
+refused (see the note at the end).
 
 ### Against OneBox
 
@@ -72,8 +73,8 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
   -- python3 durable_agent.py
 ```
 
-Once the run starts, it should print the tool's answer for that user, and without
-`USER_TOKEN` the tool call should be refused.
+Once the run starts, it should print the tool's answer for that user. Without
+`USER_TOKEN`, the example exits at startup, as the note below explains.
 
 The agent lists its tools once, at startup, before any run and with no user. The
 sidecar refuses every request without a user to a server with `requireUser: true`,
