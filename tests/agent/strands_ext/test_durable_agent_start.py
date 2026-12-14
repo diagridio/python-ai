@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 from typing import Any, Iterator, Tuple
 from unittest.mock import MagicMock, patch
@@ -83,6 +84,21 @@ def test_run_inside_acting_as_starts_as_the_user(
         assert USER_TOKEN_METADATA not in metadata
     # The token reaches the sidecar as start metadata, never as workflow input.
     assert all(FRESH not in body for body in sidecar.start_inputs)
+
+
+def test_started_outside_acting_as_then_run_inside_starts_as_the_user(
+    sidecar: FakeSidecar, runtime: MagicMock
+) -> None:
+    # The example's order: the worker and client start with no user, and the
+    # user is read when the run starts, not when the client was built.
+    durable = DurableAgent(_agent(), name="who")
+    durable.start()
+    with acting_as(FRESH):
+        assert durable("hi") == RESULT
+
+    [start_md] = sidecar.metadata_of(START)
+    assert start_md[USER_TOKEN_METADATA] == FRESH
+    assert REQUIRE_SESSION_METADATA not in start_md
 
 
 def test_run_outside_acting_as_starts_with_no_user(
