@@ -92,3 +92,19 @@ agent = Agent(
     hooks=[session_manager],
 )
 ```
+
+Running as the user:
+
+```python
+from diagrid.identity import acting_as
+
+durable = DurableAgent(agent, name="paper-searcher", mcp_client_factory=factory)
+durable.start()  # start the workflow worker now, before the first task
+
+with acting_as(user_token):
+    result = durable("Search for AI papers")
+```
+
+Inside `acting_as`, the run starts as that user and its MCP tool calls act as
+them. Outside it, the run has no user. See
+[`examples/strands/mcp_as_user.py`](https://github.com/diagridio/python-ai/blob/main/examples/strands/mcp_as_user.py).

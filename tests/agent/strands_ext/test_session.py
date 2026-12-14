@@ -143,7 +143,7 @@ def _durable_workflow(agent: Any, factory: Any) -> Any:
         patch("dapr.ext.workflow.DaprWorkflowClient"),
         patch("time.sleep"),
     ):
-        durable._initialize_dapr()
+        durable.start()
     return runtime.register_workflow.call_args.args[0]
 
 

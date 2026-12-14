@@ -341,7 +341,10 @@ with acting_as(get_token):
   `UserTokenRejectedError`.
 - `acting_as` takes the token or a synchronous provider, called before each start.
   In an ASGI app behind `OAuthMiddleware`, `acting_as_verified_caller(request, config)`
-  from `diagrid.identity.asgi` opens the block for the verified caller.
+  from `diagrid.identity.asgi` opens the block for the verified caller. It does so
+  only when `config` pins the identity provider's `issuer`, and then callers must
+  reach the app directly with that provider's token: the sidecar's inbound token
+  exchange would replace it with a dataplane token.
 - For an MCP client, hand it the identity client, for example
   `async with AsyncClient() as c: streamable_http_client(url, http_client=c)`, and
   address the server through the sidecar at
