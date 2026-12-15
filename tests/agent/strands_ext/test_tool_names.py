@@ -119,9 +119,11 @@ def _tools(*names: str) -> dict[str, Any]:
     }
 
 
-def test_valid_names_are_sent_unchanged():
-    tools = _tools("get_weather", "get-time")
-    assert [s["name"] for s in model_tool_specs(tools)] == ["get_weather", "get-time"]
+def test_names_within_the_limit_are_sent_and_found_unchanged():
+    names = ["get_weather", "get-time", "files.read", "my__tool"]
+    tools = _tools(*names)
+    assert [s["name"] for s in model_tool_specs(tools)] == names
+    assert all(find_tool(tools, name) is tools[name] for name in names)
 
 
 def test_long_name_is_found_by_its_capped_name_only():
@@ -131,5 +133,6 @@ def test_long_name_is_found_by_its_capped_name_only():
 
 
 def test_names_that_collide_are_refused():
-    with pytest.raises(ValueError, match="files_read"):
-        model_tool_specs(_tools("files.read", "files_read"))
+    capped = sanitize_tool_name(LONG_TOOL_NAME)
+    with pytest.raises(ValueError, match=capped):
+        model_tool_specs(_tools(LONG_TOOL_NAME, capped))

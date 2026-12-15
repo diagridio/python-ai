@@ -351,13 +351,15 @@ class TestLongToolNames:
         calls = [s.tool for s in server.seen if s.rpc == "tools/call"]
         assert calls == [LONG_TOOL_NAME]
 
-    def test_valid_name_keeps_the_same_tool(self):
-        tool = _named_tool("add")
+    @pytest.mark.parametrize("name", ["add", "files.read", "my__tool", "_helper"])
+    def test_name_within_the_limit_keeps_the_same_tool(self, name):
+        tool = _named_tool(name)
         assert lg_mcp._with_model_names([tool])[0] is tool
 
     def test_names_that_collide_are_refused(self):
-        tools = [_named_tool("files.read"), _named_tool("files_read")]
-        with pytest.raises(ValueError, match="files_read"):
+        capped = sanitize_tool_name(LONG_TOOL_NAME)
+        tools = [_named_tool(LONG_TOOL_NAME), _named_tool(capped)]
+        with pytest.raises(ValueError, match=capped):
             lg_mcp._with_model_names(tools)
 
 

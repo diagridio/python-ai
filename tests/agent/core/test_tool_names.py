@@ -7,7 +7,11 @@ import re
 
 import pytest
 
-from diagrid.agent.core.tool_names import MAX_TOOL_NAME_LENGTH, sanitize_tool_name
+from diagrid.agent.core.tool_names import (
+    MAX_TOOL_NAME_LENGTH,
+    cap_tool_name,
+    sanitize_tool_name,
+)
 
 VALID_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 # How CrewAI names a tool from an MCP server reached through the sidecar:
@@ -73,3 +77,14 @@ class TestSanitizeToolName:
     )
     def test_short_names_keep_their_sanitizing(self, name, expected):
         assert sanitize_tool_name(name) == expected
+
+
+class TestCapToolName:
+    @pytest.mark.parametrize(
+        "name", ["get weather", "files.read", "__x__", "a" * MAX_TOOL_NAME_LENGTH]
+    )
+    def test_name_within_the_limit_is_unchanged(self, name):
+        assert cap_tool_name(name) == name
+
+    def test_long_name_is_sanitized(self):
+        assert cap_tool_name(LONG_MCP_NAME) == LONG_MCP_CAPPED

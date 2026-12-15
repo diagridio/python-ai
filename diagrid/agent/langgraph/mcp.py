@@ -42,7 +42,7 @@ try:
     from langchain_mcp_adapters.sessions import StreamableHttpConnection
     from langchain_mcp_adapters.tools import load_mcp_tools
 
-    from diagrid.agent.core.tool_names import sanitize_tool_name
+    from diagrid.agent.core.tool_names import cap_tool_name
     from diagrid.identity.auth import DiagridIdentityAuth, _drop_off_sidecar
     from diagrid.identity.http import AsyncClient
 except ImportError as exc:
@@ -152,8 +152,8 @@ async def load_run_tools(connection: StreamableHttpConnection) -> List[BaseTool]
     session, and each tool call opens its own MCP session under whichever
     session is current when it runs.
 
-    A tool name the model would reject, such as one over 64 characters, is
-    renamed by :func:`~diagrid.agent.core.tool_names.sanitize_tool_name`.
+    A tool name over 64 characters, which the model would reject, is
+    shortened by :func:`~diagrid.agent.core.tool_names.cap_tool_name`.
     Bind the returned tools to the model and hand the same list to the
     ``ToolNode``, so both use that name; each tool still calls the server by
     the server's own name.
@@ -165,7 +165,7 @@ async def load_run_tools(connection: StreamableHttpConnection) -> List[BaseTool]
 
 
 def _with_model_names(tools: List[BaseTool]) -> List[BaseTool]:
-    """*tools*, each renamed on a copy where the model would reject its name.
+    """*tools*, each renamed on a copy where its name is over the limit.
 
     The adapter's tool calls the server by the MCP tool's own name, which it
     holds apart from ``name``, so the rename reaches only the model and the
@@ -174,7 +174,7 @@ def _with_model_names(tools: List[BaseTool]) -> List[BaseTool]:
     renamed: List[BaseTool] = []
     seen: Dict[str, str] = {}
     for tool in tools:
-        model_name = sanitize_tool_name(tool.name)
+        model_name = cap_tool_name(tool.name)
         if model_name in seen:
             raise ValueError(
                 f"MCP tools {seen[model_name]!r} and {tool.name!r} would both be "
