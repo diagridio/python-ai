@@ -11,9 +11,18 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from diagrid.identity import IdentityNotConfiguredError, OAuthConfig, VerifiedUser
+from diagrid.identity import (
+    IdentityNotConfiguredError,
+    OAuthConfig,
+    OAuthErrorCodes,
+    VerifiedUser,
+)
 from diagrid.identity.asgi import OAuthMiddleware, verified_user
-from diagrid.identity.outbound import current_user_token
+from diagrid.identity.outbound import (
+    current_user_token,
+    reset_current_token,
+    set_current_token,
+)
 from diagrid.identity.verifier import TokenVerificationError, VerifierNotReadyError
 
 
@@ -377,6 +386,45 @@ class TestProtectedPaths:
         assert resp.status_code == 200
         assert resp.json() == {"subject": "alice@example.com"}
         verifier.verify.assert_called_once_with("fake.jwt")
+
+    def test_without_protected_paths_every_path_is_verified(self):
+        app = Starlette(routes=[Route("/dapr/config", lambda r: JSONResponse({}))])
+        app.add_middleware(
+            OAuthMiddleware, config=OAuthConfig(), verifier=_mock_verifier()
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/dapr/config")
+
+        assert resp.status_code == 401
+
+    def test_unprotected_path_clears_a_stale_token(self):
+        class _StaleToken(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                handle = set_current_token("stale")
+                try:
+                    return await call_next(request)
+                finally:
+                    reset_current_token(handle)
+
+        app = self._app(_mock_verifier())
+        app.add_middleware(_StaleToken)
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/dapr/config")
+
+        assert resp.json() == {"user": False, "token": None}
+
+    def test_protected_path_rejects_a_bad_token(self):
+        verifier = _mock_verifier()
+        verifier.verify.side_effect = TokenVerificationError(
+            OAuthErrorCodes.INVALID_TOKEN, "bad"
+        )
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get("/ask?x=1", headers={"X-Diagrid-User-Token": "Bearer bad"})
+
+        assert resp.status_code == 401
 
     def test_root_path_does_not_skip_verification(self):
         client = TestClient(
