@@ -89,7 +89,9 @@ crewai = [
     # <1.10 until crewai relaxes their pin upstream.
     "crewai>=1.15.39,<1.16",
     "litellm>=1.0.0,!=1.82.7,!=1.82.8",
-    "diagrid[agent-core]",
+    # ``Agent.mcps`` calls each MCP server as the run's user through
+    # ``diagrid.identity``, so ``diagrid[crewai]`` alone is enough for it.
+    "diagrid[agent-core,identity]",
 ]
 adk = [
     "google-adk>=1.32.0,<3",

@@ -7,8 +7,9 @@ import sys
 from unittest import mock
 
 import pytest
-from crewai.mcp.config import MCPServerHTTP, MCPServerSSE
+from crewai.mcp.config import MCPServerHTTP, MCPServerSSE, MCPServerStdio
 from crewai.mcp.exceptions import MCPAuthenticationError
+from crewai.mcp.transports.base import TransportType
 from crewai.tools.mcp_native_tool import MCPNativeTool
 from dapr.ext.workflow import TaskFailedError
 from dapr.ext.workflow._durabletask.internal import protos as pb
@@ -18,6 +19,7 @@ from diagrid.agent.crewai import workflow as workflow_mod
 from diagrid.agent.crewai.mcp_session import (
     SessionMCPTool,
     _SessionResolver,
+    _SessionSSETransport,
     _SessionTransport,
     find_session_error,
     resolve_session_mcp_tools,
@@ -54,6 +56,7 @@ from .session_ctx import SessionCtx
 
 SIDECAR = "http://127.0.0.1:3500"
 MCP_URL = f"{SIDECAR}/v1.0/invoke/mcp/method/mcp"
+SSE_URL = f"{SIDECAR}/v1.0/invoke/mcp/method/sse"
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +69,10 @@ def _sidecar(monkeypatch):
 
 def _server(url=MCP_URL, headers=None):
     return MCPServerHTTP(url=url, headers=headers)
+
+
+def _sse_server(url=SSE_URL, headers=None):
+    return MCPServerSSE(url=url, headers=headers)
 
 
 def _native(name="lookup"):
@@ -97,8 +104,9 @@ class TestFindSessionError:
 
 
 class TestSessionMCPTool:
-    def test_a_refused_session_raises_the_session_error(self):
-        tool = SessionMCPTool(_native(), _server())
+    @pytest.mark.parametrize("server", [_server, _sse_server])
+    def test_a_refused_session_raises_the_session_error(self, server):
+        tool = SessionMCPTool(_native(), server())
         refused = SessionInvalidError()
         with mock.patch.object(MCPNativeTool, "_run", side_effect=_wrapped(refused)):
             with pytest.raises(WorkflowSessionError) as raised:
@@ -124,30 +132,58 @@ class TestSessionMCPTool:
         assert isinstance(client.transport, _SessionTransport)
         assert client.transport._session.grant == "grant-a"
 
+    def test_an_sse_server_calls_over_sse(self):
+        tool = SessionMCPTool(_native(), _sse_server())
+        client = tool._new_client(
+            WorkflowSession(grant="grant-a", execution_id="exec-a")
+        )
+        assert isinstance(client.transport, _SessionSSETransport)
+        assert client.transport.url == SSE_URL
+        assert client.transport.transport_type is TransportType.SSE
+        assert client.transport._session.grant == "grant-a"
+
 
 def test_listing_uses_a_transport_bound_to_the_current_session():
     with workflow_session(SessionCtx("grant-a", "exec-a")):
         transport, name = _SessionResolver._create_transport(_server())
     assert isinstance(transport, _SessionTransport)
+    assert not isinstance(transport, _SessionSSETransport)
     assert transport._session.grant == "grant-a" and name
 
 
-def test_resolve_wraps_only_http_servers(caplog):
-    http = _server()
-    http.cache_tools_list = True
-    agent = mock.Mock(mcps=[http, MCPServerSSE(url="http://sse")])
+def test_listing_an_sse_server_uses_an_sse_transport_bound_to_the_session():
+    with workflow_session(SessionCtx("grant-a", "exec-a")):
+        transport, name = _SessionResolver._create_transport(_sse_server())
+    assert isinstance(transport, _SessionSSETransport)
+    assert transport._session.grant == "grant-a" and name
+
+
+def test_listing_refuses_a_server_that_cannot_run_as_the_user():
+    stdio = MCPServerStdio(command="mcp-server")
+    with pytest.raises(ValueError, match="run as the user"):
+        _SessionResolver._create_transport(stdio)
+
+
+def test_resolve_wraps_http_and_sse_servers(caplog):
+    http, sse = _server(), _sse_server()
+    http.cache_tools_list = sse.cache_tools_list = True
+    stdio = MCPServerStdio(command="mcp-server")
+    agent = mock.Mock(mcps=[http, sse, stdio, "https://mcp.example.com/mcp"])
     with mock.patch.object(
-        _SessionResolver, "resolve", return_value=[_native()]
+        _SessionResolver, "resolve", side_effect=lambda servers: [_native()]
     ) as resolve:
         tools = resolve_session_mcp_tools(agent)
 
     # CrewAI's listing cache is shared by every user, so it is never used.
-    (listed,) = resolve.call_args.args[0]
-    assert listed.url == http.url and listed.cache_tools_list is False
-    assert http.cache_tools_list is True
-    assert [t.server for t in tools] == [http]
-    assert tools[0]._new_client(None).cache_tools_list is False
-    assert "MCPServerSSE" in caplog.text
+    listed = [call.args[0][0] for call in resolve.call_args_list]
+    assert [s.url for s in listed] == [http.url, sse.url]
+    assert [type(s) for s in listed] == [MCPServerHTTP, MCPServerSSE]
+    assert all(s.cache_tools_list is False for s in listed)
+    assert http.cache_tools_list is True and sse.cache_tools_list is True
+    assert [t.server for t in tools] == [http, sse]
+    assert all(t._new_client(None).cache_tools_list is False for t in tools)
+    assert "MCPServerStdio" in caplog.text
+    assert "'str'" in caplog.text
 
 
 def test_resolve_skips_a_server_that_fails_the_listing(caplog):
@@ -218,10 +254,10 @@ def test_runner_skips_mcp_tools_whose_name_is_taken(monkeypatch, runner_cls, cap
     assert "skipping MCP tool mcp_lookup" in caplog.text
 
 
-def test_runner_without_identity_extra_names_it(monkeypatch, runner_cls):
+def test_runner_without_mcp_session_names_crewai_extra(monkeypatch, runner_cls):
     monkeypatch.setitem(sys.modules, "diagrid.agent.crewai.mcp_session", None)
     agent = mock.Mock(tools=[], mcps=[_server()], max_iter=5)
-    with pytest.raises(ImportError, match=r"diagrid\[crewai,identity\]"):
+    with pytest.raises(ImportError, match=r"diagrid\[crewai\]"):
         runner_cls(agent, name="agent")
 
 
