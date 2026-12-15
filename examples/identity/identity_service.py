@@ -30,8 +30,8 @@ Run (two instances, one calling the other through the sidecar):
     diagrid dev run --id identity-caller --app-port 8080 \
         -- python3 identity_service.py
 
-Run it bare (python3 identity_service.py) and a tokenless request is still
-401 oauth.missing_token, while a token-carrying one is 503
+Run it bare (python3 identity_service.py) and a tokenless request to /whoami
+is still 401 oauth.missing_token, while a token-carrying one is 503
 oauth.not_configured: there is nothing to verify it against.
 """
 
@@ -130,10 +130,13 @@ async def lifespan(app: Starlette) -> AsyncIterator[None]:
         yield
 
 
+WHOAMI_PATH = "/whoami"
+DOWNSTREAM_PATH = "/downstream"
+
 app = Starlette(
     routes=[
-        Route("/whoami", whoami),
-        Route("/downstream", downstream),
+        Route(WHOAMI_PATH, whoami),
+        Route(DOWNSTREAM_PATH, downstream),
     ],
     lifespan=lifespan,
 )
@@ -141,8 +144,11 @@ app = Starlette(
 # Issuer, audience and JWKS URI are left unset so the sidecar's metadata
 # endpoint supplies them.  No scopes are required of every caller, which keeps
 # the example runnable — /whoami shows the per-caller check with has_scope.
+# Only the user-facing routes need a user: the sidecar's own calls carry none.
 config = OAuthConfig()
-app.add_middleware(OAuthMiddleware, config=config)
+app.add_middleware(
+    OAuthMiddleware, config=config, protected_paths={WHOAMI_PATH, DOWNSTREAM_PATH}
+)
 
 
 if __name__ == "__main__":
