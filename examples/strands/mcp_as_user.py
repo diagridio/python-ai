@@ -62,7 +62,7 @@ _tools_listed = False
 
 
 def _list_tools_once() -> None:
-    """List the tools as the first caller: a server that requires a user refuses none."""
+    """List the tools as the first caller: older sidecars refuse a listing with no user."""
     global _tools_listed
     if not _tools_listed:
         with mcp_client_factory(DiagridIdentityAuth()) as client:
@@ -88,8 +88,10 @@ def ask(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(error)}, status_code=HTTP_502_BAD_GATEWAY)
 
 
-app = Starlette(routes=[Route("/ask", ask)])
-app.add_middleware(OAuthMiddleware, config=OAUTH)
+ASK_PATH = "/ask"
+app = Starlette(routes=[Route(ASK_PATH, ask)])
+# Only /ask needs a user: the sidecar's own calls to the app carry none.
+app.add_middleware(OAuthMiddleware, config=OAUTH, protected_paths={ASK_PATH})
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(env("APP_PORT", "8080")))
