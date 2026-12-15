@@ -27,6 +27,8 @@ Prerequisites:
     2. The MCP client: uv pip install "mcp>=1.26,<2"
     3. A Catalyst sidecar with the MCP server named by $MCP_SERVER in scope,
        and the app named by $DOWNSTREAM_APP_ID reachable by service invocation.
+       Set SKIP_DOWNSTREAM=1 to run without that app: the run then makes the
+       MCP call only.
 
 Run:
     USER_TOKEN=<the user's access token> diagrid dev run --id identity-custom \
@@ -44,6 +46,8 @@ from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     WorkflowRuntime,
+    WorkflowState,
+    WorkflowStatus,
 )
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -66,6 +70,8 @@ DEFAULT_SIDECAR_HOST = "127.0.0.1"
 DEFAULT_SIDECAR_PORT = "3500"
 DOWNSTREAM_METHOD = "whoami"
 RUN_TIMEOUT_SECONDS = 60
+SKIP_DOWNSTREAM_ENV = "SKIP_DOWNSTREAM"
+TRUTHY = ("1", "true", "yes")
 USER_TOKEN_ENV = "USER_TOKEN"
 
 
@@ -168,10 +174,17 @@ def tool_run(
         input={"tool": task["tool"], "arguments": {}},
         propagation=SESSION_PROPAGATION,
     )
+    if not task.get("downstream", True):
+        return {"mcp": mcp_result}
     http_result = yield ctx.call_activity(
         call_http_tool, input=None, propagation=SESSION_PROPAGATION
     )
     return {"mcp": mcp_result, "http": http_result}
+
+
+def downstream_enabled() -> bool:
+    """False when `$SKIP_DOWNSTREAM` asks to run without the downstream app."""
+    return os.environ.get(SKIP_DOWNSTREAM_ENV, "").lower() not in TRUTHY
 
 
 def start_run(client: DaprWorkflowClient, user_token: Optional[str]) -> str:
@@ -180,8 +193,20 @@ def start_run(client: DaprWorkflowClient, user_token: Optional[str]) -> str:
         acting_as(user_token) if user_token else contextlib.nullcontext()
     )
     tool = os.environ.get("MCP_TOOL") or DEFAULT_MCP_TOOL
+    task = {"tool": tool, "downstream": downstream_enabled()}
     with as_user:
-        return client.schedule_new_workflow(tool_run, input={"tool": tool})
+        return client.schedule_new_workflow(tool_run, input=task)
+
+
+def outcome(instance_id: str, state: WorkflowState) -> str:
+    """One line naming the run, its status, and its output or why it failed."""
+    status = state.runtime_status
+    if status == WorkflowStatus.COMPLETED:
+        return f"run {instance_id} {status.name}: {state.serialized_output}"
+    failure = state.failure_details
+    if failure is None:
+        return f"run {instance_id} {status.name}"
+    return f"run {instance_id} {status.name}: {failure.error_type}: {failure.message}"
 
 
 def main() -> None:
@@ -193,12 +218,17 @@ def main() -> None:
     try:
         client = workflow_client()
         instance_id = start_run(client, os.environ.get(USER_TOKEN_ENV))
-        state = client.wait_for_workflow_completion(
-            instance_id, timeout_in_seconds=RUN_TIMEOUT_SECONDS
-        )
+        try:
+            state = client.wait_for_workflow_completion(
+                instance_id, timeout_in_seconds=RUN_TIMEOUT_SECONDS
+            )
+        except TimeoutError:
+            raise SystemExit(
+                f"run {instance_id} did not finish within {RUN_TIMEOUT_SECONDS}s"
+            ) from None
         if state is None:
             raise SystemExit(f"run {instance_id} not found")
-        print(f"{state.runtime_status.name}: {state.serialized_output}")
+        print(outcome(instance_id, state))
     finally:
         runtime.shutdown()
 
