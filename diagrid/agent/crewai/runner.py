@@ -3,15 +3,14 @@
 
 """Runner for executing CrewAI agents as Dapr Workflows."""
 
-import hashlib
 import json
 import logging
-import re
 import threading
 import uuid
 from collections import Counter
 from typing import Any, AsyncIterator, Callable, Optional, TYPE_CHECKING
 
+from diagrid.agent.core.tool_names import UNKNOWN_TOOL_NAME, sanitize_tool_name
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
 
@@ -40,14 +39,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# LLM providers (OpenAI, Bedrock) reject tool names longer than this.
-_MAX_TOOL_NAME_LENGTH = 64
-# Hex digits of the hash that keeps a shortened tool name unique.
-_TOOL_NAME_HASH_LENGTH = 8
-_INVALID_TOOL_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
-_REPEATED_UNDERSCORES = re.compile(r"_+")
-_UNKNOWN_TOOL_NAME = "unknown_tool"
-
 # Concurrent runs list MCP tools from activity threads, and the name check and
 # the registration must be one step, or two listings could both claim a name.
 _mcp_registration_lock = threading.Lock()
@@ -60,29 +51,6 @@ def _mcp_identity(tool: Any) -> Optional[tuple[str, str]]:
     if server is None or name is None:
         return None
     return (str(server.url), str(name))
-
-
-def _sanitize_tool_name(name: str) -> str:
-    """Make *name* a valid tool name for LLM providers: ``^[a-zA-Z0-9_-]{1,64}$``.
-
-    A longer name is cut and ends in a hash of the whole name,
-    as CrewAI's own ``sanitize_tool_name`` does,
-    so two names that share a long prefix stay distinct.
-    The hash is SHA-256, never Python's ``hash()``,
-    so a name is the same in every process and on every replay.
-    Unlike CrewAI it keeps case and hyphens,
-    so names within the limit stay as runs already recorded them.
-    """
-    sanitized = _INVALID_TOOL_NAME_CHARS.sub("_", name)
-    sanitized = _REPEATED_UNDERSCORES.sub("_", sanitized).strip("_")
-    if not sanitized:
-        return _UNKNOWN_TOOL_NAME
-    if len(sanitized) <= _MAX_TOOL_NAME_LENGTH:
-        return sanitized
-    digest = hashlib.sha256(sanitized.encode()).hexdigest()[:_TOOL_NAME_HASH_LENGTH]
-    suffix = f"_{digest}"
-    prefix = sanitized[: _MAX_TOOL_NAME_LENGTH - len(suffix)].rstrip("_-")
-    return prefix + suffix
 
 
 def _same_mcp_tool(registered: Any, tool: Any) -> bool:
@@ -284,7 +252,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         else:
             name = str(type(tool).__name__)
 
-        return _sanitize_tool_name(name) if name else _UNKNOWN_TOOL_NAME
+        return sanitize_tool_name(name) if name else UNKNOWN_TOOL_NAME
 
     def _create_tool_definition(self, tool: Any) -> ToolDefinition:
         """Create a serializable tool definition from a CrewAI tool."""
