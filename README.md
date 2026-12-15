@@ -139,7 +139,11 @@ app.add_middleware(
 )
 ```
 
-`protected_paths` lists the routes that need a user. The Dapr sidecar calls the app itself, at `/dapr/config`, health checks and actor routes, with no user token, so every other path passes through unverified. Leave it out and every request is verified, which refuses the sidecar's own calls. Paths are literal, not route templates, and are matched relative to any mount or `root_path`.
+`protected_paths` lists the routes that need a user. The Dapr sidecar calls the app itself, at `/dapr/config`, health checks and actor routes, with no user token, so every other path passes through unverified. Leave it out and every request is verified, which refuses the sidecar's own calls. Paths are literal, not route templates.
+
+An app with route templates such as `/users/{user_id}` passes `exempt_paths` instead: every request is verified except those under one of its entries, each matching that path and every path below it, so `exempt_paths={"/dapr", "/actors", "/healthz"}` lets the sidecar through and a route added later is verified. Pass one of the two, not both.
+
+Both lists hold full paths as this app sees them. A parent app's mount or `root_path` is not part of them, but the prefix of a `Mount` inside this app is: a `Route("/ask")` under the app's own `Mount("/api")` is listed as `/api/ask`.
 
 ### Reading the verified caller
 

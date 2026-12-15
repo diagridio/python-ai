@@ -445,6 +445,24 @@ class TestProtectedPaths:
 
         assert resp.status_code == 401
 
+    def test_inner_mount_prefix_is_part_of_the_path(self):
+        async def ask(request: Request) -> JSONResponse:
+            return JSONResponse({"reached": True})
+
+        def app_with(paths):
+            app = Starlette(routes=[Mount("/api", routes=[Route("/ask", ask)])])
+            app.add_middleware(
+                OAuthMiddleware,
+                config=OAuthConfig(),
+                verifier=_mock_verifier(),
+                protected_paths=paths,
+            )
+            return TestClient(app, raise_server_exceptions=False)
+
+        assert app_with({"/api/ask"}).get("/api/ask").status_code == 401
+        # Listing the route without its mount prefix leaves it unverified.
+        assert app_with({"/ask"}).get("/api/ask").status_code == 200
+
     def test_trailing_slash_route_is_protected(self):
         async def ask(request: Request) -> JSONResponse:
             return JSONResponse({"reached": True})
@@ -474,6 +492,97 @@ class TestProtectedPaths:
     def test_misconfigured_paths_are_refused(self, paths, error):
         with pytest.raises(error):
             OAuthMiddleware(MagicMock(), protected_paths=paths)
+
+
+class TestExemptPaths:
+    """Every path is verified except those under an exempt prefix."""
+
+    EXEMPT = {"/dapr", "/actors", "/healthz"}
+
+    def _app(self, verifier):
+        async def user(request: Request) -> JSONResponse:
+            found = verified_user(request)
+            return JSONResponse({"subject": found.subject if found else None})
+
+        async def other(request: Request) -> JSONResponse:
+            return JSONResponse(
+                {
+                    "user": verified_user(request) is not None,
+                    "token": current_user_token(),
+                }
+            )
+
+        app = Starlette(
+            routes=[
+                Route("/users/{user_id}", user),
+                Route("/{path:path}", other, methods=["GET", "POST", "PUT"]),
+            ]
+        )
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            exempt_paths=self.EXEMPT,
+        )
+        return app
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/dapr/config",
+            "/dapr/subscribe",
+            "/healthz",
+            "/actors/dapr.internal.default.app.workflow/id/method/run",
+        ],
+    )
+    def test_exempt_paths_pass_without_a_token(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(path, headers={"X-Diagrid-User-Token": "Bearer fake.jwt"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    @pytest.mark.parametrize("path", ["/users/alice", "/daprx", "/new-route", "/"])
+    def test_other_paths_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        resp = client.get(path)
+
+        assert resp.status_code == 401
+
+    def test_templated_route_verifies_the_user(self):
+        verifier = _mock_verifier({"sub": "alice@example.com"})
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(
+            "/users/alice", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"subject": "alice@example.com"}
+
+    @pytest.mark.parametrize(
+        "paths, error",
+        [
+            ("/dapr", TypeError),
+            (set(), ValueError),
+            ({"dapr"}, ValueError),
+            ({"/"}, ValueError),
+            ({"/users/{user_id}"}, ValueError),
+        ],
+    )
+    def test_misconfigured_paths_are_refused(self, paths, error):
+        with pytest.raises(error):
+            OAuthMiddleware(MagicMock(), exempt_paths=paths)
+
+    def test_both_lists_are_refused(self):
+        with pytest.raises(ValueError):
+            OAuthMiddleware(
+                MagicMock(), protected_paths={"/ask"}, exempt_paths={"/dapr"}
+            )
 
 
 class TestVerifiedUserAccessor:
