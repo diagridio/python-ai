@@ -23,6 +23,7 @@ from pydantic_ai.models.test import TestModel
 from diagrid.agent.core.discovery import DiscoveredComponents
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.pydantic_ai import DaprWorkflowAgentRunner, DaprWorkflowDurability
+from diagrid.agent.pydantic_ai.runner import _task
 
 from .workflow_harness import InMemoryWorkflows
 
@@ -103,9 +104,12 @@ def test_registers_the_agent_in_the_catalyst_agent_registry() -> None:
     [
         {"messages": [{"role": "user", "content": "Hi"}], "session_id": "s"},
         {"task": "Hi"},
+        # What a caller other than the runner or an orchestrator may start the workflow with.
+        "Hi",
+        None,
     ],
 )
-def test_workflow_runs_the_agent_on_its_task(workflow_input: dict[str, Any]) -> None:
+def test_workflow_runs_the_agent_on_its_task(workflow_input: Any) -> None:
     runner = DaprWorkflowAgentRunner(durable_agent())
     assert runner.workflow_name == "dapr.pydanticai.WeatherAgent.workflow"
 
@@ -116,6 +120,43 @@ def test_workflow_runs_the_agent_on_its_task(workflow_input: dict[str, Any]) -> 
         "status": "completed",
     }
     assert workflows.activity_calls == ["weather-agent__model.request"]
+    workflows.close()
+
+
+@pytest.mark.parametrize(
+    ("workflow_input", "task"),
+    [
+        ({"messages": [{"role": "user", "content": "Hi"}], "session_id": "s"}, "Hi"),
+        ({"task": "Hi"}, "Hi"),
+        ("Hi", "Hi"),
+        (None, ""),
+        ({}, ""),
+        ({"task": None}, ""),
+        # Entries that aren't messages are skipped, wherever they are in the list.
+        ({"messages": ["Hi", {"role": "user", "content": "Hello"}, 7]}, "Hello"),
+        ({"messages": [None], "task": "Hello"}, "Hello"),
+        ({"messages": "Hi", "task": "Hello"}, "Hello"),
+    ],
+)
+def test_task_of_a_workflow_input(workflow_input: Any, task: str) -> None:
+    assert _task(workflow_input) == task
+
+
+@pytest.mark.parametrize("workflow_input", [["Hi"], 42, True])
+def test_workflow_input_with_no_place_for_a_task_is_refused(
+    workflow_input: Any,
+) -> None:
+    with pytest.raises(ValueError, match="takes its task as a string"):
+        _task(workflow_input)
+
+
+def test_workflow_fails_with_the_reason_on_an_input_it_cannot_take() -> None:
+    runner = DaprWorkflowAgentRunner(durable_agent())
+    workflows = InMemoryWorkflows(runner._workflow_runtime)
+    record = workflows.wait(workflows.schedule(runner.workflow_name, input=["Hi"]))
+    assert record.status == "FAILED"
+    assert "takes its task as a string" in record.failure.errorMessage
+    assert "not a list" in record.failure.errorMessage
     workflows.close()
 
 

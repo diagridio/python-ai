@@ -1,15 +1,16 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Pin the python-sdk workflow APIs the development lock must provide.
+"""Pin the python-sdk workflow APIs that the ``dapr>=1.19.1`` floor provides.
 
-The lock points ``dapr`` at a python-sdk main commit (see
-``[tool.uv.sources]`` in ``pyproject.toml``) because these APIs are not in
-a release yet. Both tests fail if the lock falls back to a ``dapr`` without
-them.
+The rest of the suite exercises these APIs through mocks and stand-ins,
+so only these tests check them against the installed ``dapr``.
+They fail if the floor drops below the release that ships them.
 """
 
 from __future__ import annotations
+
+import inspect
 
 from dapr.ext.workflow import DaprWorkflowClient, PropagationScope
 
@@ -19,9 +20,5 @@ def test_propagation_scope_has_start_event_only() -> None:
 
 
 def test_workflow_client_accepts_interceptors() -> None:
-    # The gRPC channel connects lazily, so no sidecar is needed here.
-    client = DaprWorkflowClient(interceptors=[])
-    try:
-        assert client is not None
-    finally:
-        client.close()
+    params = inspect.signature(DaprWorkflowClient.__init__).parameters
+    assert "interceptors" in params

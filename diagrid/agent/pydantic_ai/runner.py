@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Generator, Mapping
 from typing import Any, Optional
 
 from dapr.ext.workflow import DaprWorkflowContext
@@ -114,7 +114,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         agent = self._agent
 
         def agent_workflow(
-            ctx: DaprWorkflowContext, input_data: dict[str, Any]
+            ctx: DaprWorkflowContext, input_data: Any
         ) -> Generator[Any, Any, dict[str, Any]]:
             task = _task(input_data)
             result = yield from run_durable(ctx, lambda: agent.run(task))
@@ -229,7 +229,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         instrument_grpc()
 
     def _setup_serve_defaults(self) -> None:
-        # The workflow reads the task from `{"task": ...}` input itself, so it needs no input factory.
+        # The workflow reads the task from its input itself, so it needs no input factory. See `_task`.
         pass
 
     async def _serve_run(
@@ -248,10 +248,30 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         return self._agent
 
 
-def _task(input_data: dict[str, Any]) -> str:
-    """The task in the workflow's input: its latest user message, or a `task` from an orchestrator."""
-    for message in reversed(input_data.get("messages") or ()):
-        if message.get("role") == "user":
+def _task(input_data: Any) -> str:
+    """The task in the workflow's input.
+
+    `run_async` starts the workflow with `{"messages": [...]}`, whose latest user message is the
+    task, and an orchestrator starts it with `{"task": ...}`. Anything can start a workflow by its
+    name, though, so a plain string is taken as the task too, and no input, like a mapping with
+    neither key, as an empty one.
+
+    Raises:
+        ValueError: If the input is none of those, so that the workflow fails with the reason.
+    """
+    if isinstance(input_data, str):
+        return input_data
+    if input_data is None:
+        return ""
+    if not isinstance(input_data, Mapping):
+        raise ValueError(
+            "The workflow of `DaprWorkflowAgentRunner` takes its task as a string, as "
+            '`{"task": ...}` or as the latest user message of `{"messages": [...]}`, '
+            f"not a {type(input_data).__name__}."
+        )
+    messages = input_data.get("messages")
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if isinstance(message, Mapping) and message.get("role") == "user":
             return str(message.get("content") or "")
     return str(input_data.get("task") or "")
 
