@@ -20,11 +20,11 @@ VALID_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MCP_URL = "http://127.0.0.1:3500/v1.0/invoke/mcp/method/mcp"
 # How CrewAI names a tool from an MCP server reached through the sidecar:
 # the server URL, then the tool.  71 characters once sanitized.
-LONG_SERVER = "http-prj2946_7f000001_nip_io_30443_v1_0_diagrid_mcp_lg-tools_mcp"
+LONG_SERVER = "http-prj0001_7f000001_nip_io_30443_v1_0_diagrid_mcp_my-tools_mcp"
 LONG_MCP_NAME = f"{LONG_SERVER}_whoami"
 # Pinned so a change to the scheme, which would rename tools that runs
 # already in flight call by name, fails here.
-LONG_MCP_CAPPED = "http-prj2946_7f000001_nip_io_30443_v1_0_diagrid_mcp_lg_ca2eb94c"
+LONG_MCP_CAPPED = "http-prj0001_7f000001_nip_io_30443_v1_0_diagrid_mcp_my_95e4803b"
 
 
 @pytest.fixture(autouse=True)
