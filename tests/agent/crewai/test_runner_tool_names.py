@@ -26,6 +26,9 @@ LONG_MCP_NAME = f"{LONG_SERVER}_whoami"
 # Pinned so a change to the scheme, which would rename tools that runs
 # already in flight call by name, fails here.
 LONG_MCP_CAPPED = "http-prj0001_7f000001_nip_io_30443_v1_0_diagrid_mcp_my_95e4803b"
+LONG_MCP_OTHER_CAPPED = (
+    "http-prj0001_7f000001_nip_io_30443_v1_0_diagrid_mcp_my_52f66f8f"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -53,9 +56,8 @@ class TestSanitizeToolName:
 
     def test_long_names_with_a_shared_prefix_stay_distinct(self):
         names = [f"{LONG_SERVER}_whoami", f"{LONG_SERVER}_whereami"]
-        capped = {_sanitize_tool_name(n) for n in names}
-        assert len(capped) == len(names)
-        assert all(len(c) <= _MAX_TOOL_NAME_LENGTH for c in capped)
+        capped = [_sanitize_tool_name(n) for n in names]
+        assert capped == [LONG_MCP_CAPPED, LONG_MCP_OTHER_CAPPED]
 
     def test_name_is_stable(self):
         assert _sanitize_tool_name(LONG_MCP_NAME) == _sanitize_tool_name(LONG_MCP_NAME)
@@ -66,6 +68,15 @@ class TestSanitizeToolName:
         capped = _sanitize_tool_name("a" * 54 + separator + "b" * 20)
         assert re.fullmatch(r"a{54}_[0-9a-f]{8}", capped)
 
+    def test_cut_drops_a_run_of_trailing_separators(self):
+        capped = _sanitize_tool_name("a" * 53 + "-_-" + "b" * 20)
+        assert re.fullmatch(r"a{53}_[0-9a-f]{8}", capped)
+
+    def test_long_name_of_only_separators_is_still_valid(self):
+        capped = _sanitize_tool_name("-" * 80)
+        assert re.fullmatch(r"_[0-9a-f]{8}", capped)
+        assert VALID_NAME.match(capped)
+
     @pytest.mark.parametrize(
         "name,expected",
         [
@@ -73,6 +84,7 @@ class TestSanitizeToolName:
             ("a//b", "a_b"),
             ("__x__", "x"),
             ("!!!", "unknown_tool"),
+            ("Get-Weather", "Get-Weather"),
         ],
     )
     def test_short_names_keep_their_sanitizing(self, name, expected):
@@ -137,6 +149,7 @@ def test_static_tool_with_a_long_function_name_is_capped(runner_cls):
     (definition,) = runner._get_agent_config().tool_definitions
     assert VALID_NAME.match(definition.name)
     assert definition.name.startswith("a_tool_whose_function_name")
+    assert len(definition.name) == _MAX_TOOL_NAME_LENGTH
     assert get_registered_tool(definition.name) is static
 
 
