@@ -26,6 +26,7 @@ from typing import Any, Dict, Optional
 
 import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 DEFAULT_PORT = 8000
@@ -48,6 +49,11 @@ server = FastMCP(
     # pass through the sidecar on its own.
     json_response=True,
     stateless_http=True,
+    # An app tunnel delivers calls with the region's tunnel host in the Host
+    # header, not 127.0.0.1, so the MCP SDK's DNS-rebinding check would answer
+    # them with 421. This demo turns the check off. A real server should keep it
+    # and list the tunnel host in TransportSecuritySettings.allowed_hosts instead.
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
 
