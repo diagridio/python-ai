@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Set
 
 IDENTITY_EXTRA = "identity"
+CREWAI_EXTRA = "crewai"
 FIRST_PARTY_ROOT = "diagrid"
 
 # PyPI distribution name -> the name ``import`` sees, where they differ.
@@ -117,4 +118,21 @@ def test_identity_is_part_of_the_all_extra():
     all_extra = pyproject["project"]["optional-dependencies"]["all"]
     assert any(IDENTITY_EXTRA in requirement for requirement in all_extra), (
         f"'{IDENTITY_EXTRA}' is missing from the 'all' extra"
+    )
+
+
+def test_crewai_extra_includes_identity():
+    """``Agent.mcps`` imports ``diagrid.identity``, so ``diagrid[crewai]`` must too."""
+    with (_REPO_ROOT / "pyproject.toml").open("rb") as fh:
+        pyproject = tomllib.load(fh)
+
+    crewai_extra = pyproject["project"]["optional-dependencies"][CREWAI_EXTRA]
+    self_references = [
+        requirement
+        for requirement in crewai_extra
+        if _distribution_name(requirement) == FIRST_PARTY_ROOT
+    ]
+    assert any(IDENTITY_EXTRA in requirement for requirement in self_references), (
+        f"the '{CREWAI_EXTRA}' extra must pull in diagrid[{IDENTITY_EXTRA}]; "
+        f"a plain 'pip install diagrid[{CREWAI_EXTRA}]' would fail on Agent.mcps."
     )

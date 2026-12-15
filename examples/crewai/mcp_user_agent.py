@@ -18,7 +18,7 @@ the server, and the agent asks the server's ``whoami`` tool who arrived.
 Prerequisites:
     1. The MCP server from ../langgraph/mcp_server.py, registered with the
        project as ``$MCP_SERVER_NAME`` (default ``langgraph-tools``)
-    2. uv sync --all-packages --extra crewai --extra identity
+    2. uv sync --all-packages --extra crewai (includes the identity extra)
 
 Run with:
     cd examples/crewai
