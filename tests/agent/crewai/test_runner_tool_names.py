@@ -13,6 +13,7 @@ from crewai.tools.mcp_native_tool import MCPNativeTool
 from diagrid.agent.crewai import mcp_session, runner as runner_mod
 from diagrid.agent.crewai import workflow as workflow_mod
 from diagrid.agent.crewai.mcp_session import SessionMCPTool
+from diagrid.agent.crewai.models import ExecuteToolInput, ToolCall
 from diagrid.agent.crewai.runner import _MAX_TOOL_NAME_LENGTH, _sanitize_tool_name
 from diagrid.agent.crewai.workflow import clear_tool_registry, get_registered_tool
 
@@ -137,3 +138,41 @@ def test_static_tool_with_a_long_function_name_is_capped(runner_cls):
     assert VALID_NAME.match(definition.name)
     assert definition.name.startswith("a_tool_whose_function_name")
     assert get_registered_tool(definition.name) is static
+
+
+def test_tool_call_by_capped_name_runs_the_mcp_tool(monkeypatch, runner_cls):
+    whoami = _session_tool("whoami")
+    resolve = mock.Mock(return_value=[whoami])
+    monkeypatch.setattr(mcp_session, "resolve_session_mcp_tools", resolve)
+    execute = mock.Mock(return_value="me")
+    monkeypatch.setattr(workflow_mod, "_execute_tool", execute)
+    agent = mock.Mock(tools=[], mcps=[MCPServerHTTP(url=MCP_URL)], max_iter=5)
+    runner_cls(agent, name="agent")
+
+    call = ExecuteToolInput(
+        tool_call=ToolCall(id="call-1", name=LONG_MCP_CAPPED, args={}),
+        agent_role="role",
+        session_id="session",
+    )
+    ctx = mock.Mock(workflow_id="run-1")
+    output = workflow_mod._execute_tool_call(ctx, call.to_dict())
+
+    assert output["tool_result"]["error"] is None
+    assert output["tool_result"]["result"] == "me"
+    execute.assert_called_once_with(whoami, {})
+
+
+def test_mcp_tool_whose_capped_name_is_a_static_tool_is_skipped(
+    monkeypatch, runner_cls
+):
+    whoami = _session_tool("whoami")
+    resolve = mock.Mock(return_value=[whoami])
+    monkeypatch.setattr(mcp_session, "resolve_session_mcp_tools", resolve)
+    static = mock.Mock(spec=["func", "description"], description="static")
+    static.func.__name__ = LONG_MCP_CAPPED
+    agent = mock.Mock(tools=[static], mcps=[MCPServerHTTP(url=MCP_URL)], max_iter=5)
+    runner_cls(agent, name="agent")
+
+    (source,) = workflow_mod._tool_sources
+    assert source() == []
+    assert get_registered_tool(LONG_MCP_CAPPED) is static
