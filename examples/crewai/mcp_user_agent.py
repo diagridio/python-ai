@@ -86,9 +86,9 @@ def _origin(url: str) -> Optional[Tuple[str, str, Optional[int]]]:
 def _extra_headers(url: str) -> Dict[str, str]:
     """``dapr-api-token`` when set, which a hosted sidecar requires.
 
-    Only for a URL on the sidecar: unlike the session headers, the CrewAI
-    integration does not strip it from a request to any other host, and it
-    follows a redirect off the sidecar.
+    Only for a URL on the sidecar. The CrewAI integration also keeps it off
+    any other host, a redirect off the sidecar included, but the example
+    does not rely on that.
     """
     token = os.environ.get("DAPR_API_TOKEN")
     origin = _origin(url)
