@@ -29,7 +29,7 @@ retries, as for any other session call.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 _INSTALL_HINT = (
     "diagrid.agent.langgraph.mcp needs langchain-mcp-adapters and httpx2; "
@@ -42,11 +42,7 @@ try:
     from langchain_mcp_adapters.sessions import StreamableHttpConnection
     from langchain_mcp_adapters.tools import load_mcp_tools
 
-    from diagrid.identity.auth import (
-        DiagridIdentityAuth,
-        _is_original_origin,
-        _is_sidecar,
-    )
+    from diagrid.identity.auth import DiagridIdentityAuth, _drop_off_sidecar
     from diagrid.identity.http import AsyncClient
 except ImportError as exc:
     raise ImportError(_INSTALL_HINT) from exc
@@ -99,26 +95,6 @@ class IdentityClientFactory:
             follow_redirects=True,
             event_hooks=hooks,
         )
-
-
-def _drop_off_sidecar(
-    headers: Dict[str, str], sidecar_url: Optional[str]
-) -> Callable[[httpx2.Request], Any]:
-    """A request hook removing *headers* from any request not to the sidecar.
-
-    Keeps them only on the original origin, and only when that is the sidecar.
-    httpx2 strips only ``Authorization`` on a cross-origin redirect, so a
-    ``dapr-api-token`` would otherwise follow the redirect to another host, and
-    a connection pointed straight at an MCP server would send it there.
-    """
-    names = tuple(headers)
-
-    async def hook(request: httpx2.Request) -> None:
-        if not (_is_original_origin(request) and _is_sidecar(request.url, sidecar_url)):
-            for name in names:
-                request.headers.pop(name, None)
-
-    return hook
 
 
 def _as_httpx2_timeout(timeout: Any) -> httpx2.Timeout:
