@@ -228,5 +228,5 @@ SKIP_DOWNSTREAM=1 USER_TOKEN=<the user's access token> \
 
 The script prints one line naming the run, its status, and its output or the
 reason it failed: `run <id> COMPLETED: {"mcp": "…"}`, or
-`run <id> FAILED: <error type>: <reason>`. `diagrid workflow get <id>` shows the
-run's full history.
+`run <id> FAILED: <error type>: <reason>`, and exits non-zero unless the run
+completed. `diagrid workflow get <id>` shows the run's full history.

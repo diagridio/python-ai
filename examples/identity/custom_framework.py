@@ -71,7 +71,7 @@ DEFAULT_SIDECAR_PORT = "3500"
 DOWNSTREAM_METHOD = "whoami"
 RUN_TIMEOUT_SECONDS = 60
 SKIP_DOWNSTREAM_ENV = "SKIP_DOWNSTREAM"
-TRUTHY = ("1", "true", "yes")
+SKIP_DOWNSTREAM_VALUES = frozenset({"1", "true", "yes"})
 USER_TOKEN_ENV = "USER_TOKEN"
 
 
@@ -174,6 +174,8 @@ def tool_run(
         input={"tool": task["tool"], "arguments": {}},
         propagation=SESSION_PROPAGATION,
     )
+    # A missing flag means the downstream call, so a run started before the
+    # flag existed replays the same two activities.
     if not task.get("downstream", True):
         return {"mcp": mcp_result}
     http_result = yield ctx.call_activity(
@@ -183,8 +185,9 @@ def tool_run(
 
 
 def downstream_enabled() -> bool:
-    """False when `$SKIP_DOWNSTREAM` asks to run without the downstream app."""
-    return os.environ.get(SKIP_DOWNSTREAM_ENV, "").lower() not in TRUTHY
+    """False when ``$SKIP_DOWNSTREAM`` asks to run without the downstream app."""
+    value = os.environ.get(SKIP_DOWNSTREAM_ENV, "").strip().lower()
+    return value not in SKIP_DOWNSTREAM_VALUES
 
 
 def start_run(client: DaprWorkflowClient, user_token: Optional[str]) -> str:
@@ -229,6 +232,8 @@ def main() -> None:
         if state is None:
             raise SystemExit(f"run {instance_id} not found")
         print(outcome(instance_id, state))
+        if state.runtime_status != WorkflowStatus.COMPLETED:
+            raise SystemExit(1)
     finally:
         runtime.shutdown()
 
