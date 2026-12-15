@@ -13,6 +13,7 @@ from typing import Iterable, Iterator, Optional
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import Scope
 
 from diagrid.identity import (
     OAuthConfig,
@@ -54,7 +55,9 @@ class OAuthMiddleware(BaseHTTPMiddleware):
     health checks, actor and workflow routes) with no user token, and those
     calls must not be refused.  Any other path then passes through
     unverified, with no caller set, so a sidecar route added later is never
-    blocked.
+    blocked.  Paths are literal, not route templates, and are matched as the
+    router sees them: relative to any mount or ``root_path``, with a
+    trailing slash ignored.  Websocket connections are never verified.
 
     The verified caller is read with :func:`verified_user`.  The
     unnamespaced ``request.state.user`` slot is left alone — it belongs to
@@ -95,7 +98,7 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         self._config = config or OAuthConfig()
         self._verifier: Optional[TokenVerifier] = verifier
         self._protected_paths: Optional[frozenset[str]] = (
-            None if protected_paths is None else frozenset(protected_paths)
+            None if protected_paths is None else _protected_path_set(protected_paths)
         )
 
     def _get_verifier(self) -> TokenVerifier:
@@ -112,7 +115,7 @@ class OAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
         if (
             self._protected_paths is not None
-            and request.url.path not in self._protected_paths
+            and _normalise_path(_route_path(request.scope)) not in self._protected_paths
         ):
             clear_current_token()
             return await call_next(request)
@@ -177,8 +180,9 @@ def verified_user(request: Request) -> Optional[VerifiedUser]:
     """The verified caller on *request*, or ``None``.
 
     ``None`` means the request carried no ``X-Diagrid-User-Token`` and the
-    config allowed that (``require_auth=False``); a token that was present
-    but invalid never reaches a handler.
+    config allowed that (``require_auth=False``), or its path is not one of
+    the middleware's *protected_paths*; a token that was present but invalid
+    never reaches a protected handler.
     """
     user = getattr(request.state, _STATE_ATTRIBUTE, None)
     return user if isinstance(user, VerifiedUser) else None
@@ -241,6 +245,48 @@ def _warn_not_startable() -> None:
         "identity provider, and have callers reach the agent directly, to start "
         "runs as the caller"
     )
+
+
+def _route_path(scope: Scope) -> str:
+    """The path the router matches on: ``path`` with ``root_path`` removed.
+
+    Under a mount or ``--root-path`` the ASGI ``path`` carries the prefix
+    while routes are declared without it, so matching the raw path would let
+    a protected route through unverified.  Mirrors Starlette's own
+    route-path rule so the middleware and the router agree.
+    """
+    path: str = scope["path"]
+    root_path: str = scope.get("root_path", "")
+    if not root_path or not path.startswith(root_path):
+        return path
+    if path == root_path:
+        return ""
+    if path[len(root_path)] == "/":
+        return path[len(root_path) :]
+    return path
+
+
+def _normalise_path(path: str) -> str:
+    """*path* without a trailing slash, so ``/ask`` and ``/ask/`` are one route."""
+    return path.rstrip("/") or "/"
+
+
+def _protected_path_set(paths: Iterable[str]) -> frozenset[str]:
+    if isinstance(paths, str):
+        raise TypeError("protected_paths must be a collection of paths, not a str")
+    normalised = set()
+    for path in paths:
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError(f"protected path {path!r} must start with '/'")
+        if "{" in path:
+            raise ValueError(
+                f"protected path {path!r} is a route template; "
+                "list the literal paths to verify"
+            )
+        normalised.add(_normalise_path(path))
+    if not normalised:
+        raise ValueError("protected_paths is empty; pass None to verify every request")
+    return frozenset(normalised)
 
 
 def _trim_bearer(value: str) -> str:

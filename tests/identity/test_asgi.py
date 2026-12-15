@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 from diagrid.identity import IdentityNotConfiguredError, OAuthConfig, VerifiedUser
 from diagrid.identity.asgi import OAuthMiddleware, verified_user
@@ -377,6 +377,55 @@ class TestProtectedPaths:
         assert resp.status_code == 200
         assert resp.json() == {"subject": "alice@example.com"}
         verifier.verify.assert_called_once_with("fake.jwt")
+
+    def test_root_path_does_not_skip_verification(self):
+        client = TestClient(
+            self._app(_mock_verifier()),
+            root_path="/api",
+            raise_server_exceptions=False,
+        )
+
+        resp = client.get("/api/ask")
+
+        assert resp.status_code == 401
+
+    def test_mount_does_not_skip_verification(self):
+        parent = Starlette(routes=[Mount("/api", app=self._app(_mock_verifier()))])
+        client = TestClient(parent, raise_server_exceptions=False)
+
+        resp = client.get("/api/ask")
+
+        assert resp.status_code == 401
+
+    def test_trailing_slash_route_is_protected(self):
+        async def ask(request: Request) -> JSONResponse:
+            return JSONResponse({"reached": True})
+
+        app = Starlette(routes=[Route("/ask/", ask)])
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=_mock_verifier(),
+            protected_paths={"/ask"},
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/ask/")
+
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize(
+        "paths, error",
+        [
+            ("/ask", TypeError),
+            (set(), ValueError),
+            ({"ask"}, ValueError),
+            ({"/users/{user_id}"}, ValueError),
+        ],
+    )
+    def test_misconfigured_paths_are_refused(self, paths, error):
+        with pytest.raises(error):
+            OAuthMiddleware(MagicMock(), protected_paths=paths)
 
 
 class TestVerifiedUserAccessor:
