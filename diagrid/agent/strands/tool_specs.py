@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, cast
 
-from diagrid.agent.core.tool_names import cap_tool_name
+from diagrid.agent.core.tool_names import MAX_TOOL_NAME_LENGTH, cap_tool_name
 
 if TYPE_CHECKING:
     from strands.types.tools import ToolSpec
@@ -55,5 +55,18 @@ def model_tool_specs(tools: Mapping[str, Any]) -> List[ToolSpec]:
 
 
 def find_tool(tools: Mapping[str, Any], name: str) -> Optional[Any]:
-    """The tool in *tools* that the model calls *name*, else ``None``."""
-    return _by_model_name(tools).get(name)
+    """The tool in *tools* that the model calls *name*, else ``None``.
+
+    A name within the limit is its own model name, so only a capped one
+    needs the registry scanned.
+    """
+    if len(name) <= MAX_TOOL_NAME_LENGTH and name in tools:
+        return tools[name]
+    return next(
+        (
+            tool
+            for registered, tool in tools.items()
+            if cap_tool_name(registered) == name
+        ),
+        None,
+    )
