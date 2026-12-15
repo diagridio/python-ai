@@ -157,8 +157,8 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                 from .mcp_session import resolve_session_mcp_tools
             except ImportError as exc:
                 raise ImportError(
-                    "Agent.mcps needs the identity extra: "
-                    f"pip install 'diagrid[crewai,identity]' ({exc})"
+                    "Agent.mcps needs the crewai extra, which includes identity: "
+                    f"pip install 'diagrid[crewai]' ({exc})"
                 ) from exc
             self._resolve_mcp = resolve_session_mcp_tools
 

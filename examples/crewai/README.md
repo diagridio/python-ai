@@ -52,7 +52,7 @@ On the second run you should see `TEST PASSED: Crash recovery worked!` confirmin
 
 ### MCP Tool as the User
 
-`mcp_user_agent.py` serves an agent whose `mcps` list holds an `MCPServerHTTP` for another app, `$MCP_APP_ID` (default `user-mcp`), reached through this app's sidecar with service invocation. It needs the `identity` extra (`uv sync --all-packages --extra crewai --extra identity`).
+`mcp_user_agent.py` serves an agent whose `mcps` list holds an `MCPServerHTTP` for another app, `$MCP_APP_ID` (default `user-mcp`), reached through this app's sidecar with service invocation.
 
 ```bash
 cd examples/crewai

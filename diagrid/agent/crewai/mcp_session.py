@@ -24,7 +24,8 @@ session refused on the event stream raises as over HTTP, but mcp's
 there surfaces as CrewAI's MCP timeout, an ordinary tool failure, not as a
 ``WorkflowSessionError``.
 
-Needs the ``identity`` extra: ``pip install 'diagrid[crewai,identity]'``.
+Needs the ``crewai`` extra, which includes ``identity``:
+``pip install 'diagrid[crewai]'``.
 """
 
 from __future__ import annotations
