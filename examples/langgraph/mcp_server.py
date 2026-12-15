@@ -119,4 +119,5 @@ if __name__ == "__main__":
         serve_mcp_at_root(server.streamable_http_app()),
         host=server.settings.host,
         port=server.settings.port,
+        log_level=server.settings.log_level.lower(),
     )
