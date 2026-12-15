@@ -299,6 +299,86 @@ class TestOAuthMiddleware:
         assert diagrid_user_set["value"] is False
 
 
+class TestProtectedPaths:
+    """Only the listed paths need a user; the sidecar's own calls carry none."""
+
+    SIDECAR_PATHS = [
+        "/",
+        "/dapr/config",
+        "/dapr/subscribe",
+        "/healthz",
+        "/actors/dapr.internal.default.app.workflow/id/method/run",
+    ]
+
+    def _app(self, verifier):
+        async def ask(request: Request) -> JSONResponse:
+            user = verified_user(request)
+            return JSONResponse({"subject": user.subject if user else None})
+
+        async def other(request: Request) -> JSONResponse:
+            return JSONResponse(
+                {
+                    "user": verified_user(request) is not None,
+                    "token": current_user_token(),
+                }
+            )
+
+        app = Starlette(
+            routes=[
+                Route("/ask", ask),
+                Route("/{path:path}", other, methods=["GET", "POST", "PUT"]),
+            ]
+        )
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            protected_paths={"/ask"},
+        )
+        return app
+
+    @pytest.mark.parametrize("path", SIDECAR_PATHS)
+    def test_sidecar_paths_pass_without_a_token(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(path)
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    def test_unprotected_path_ignores_a_token(self):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(
+            "/dapr/config", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    def test_protected_path_requires_a_user(self):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        resp = client.get("/ask")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"
+
+    def test_protected_path_verifies_the_user(self):
+        verifier = _mock_verifier({"sub": "alice@example.com"})
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get("/ask", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"subject": "alice@example.com"}
+        verifier.verify.assert_called_once_with("fake.jwt")
+
+
 class TestVerifiedUserAccessor:
     def test_returns_the_verified_caller(self):
         captured = []

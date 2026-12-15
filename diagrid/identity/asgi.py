@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -46,7 +46,15 @@ __all__ = ["OAuthMiddleware", "acting_as_verified_caller", "verified_user"]
 
 
 class OAuthMiddleware(BaseHTTPMiddleware):
-    """Verifies ``X-Diagrid-User-Token`` on every inbound request.
+    """Verifies ``X-Diagrid-User-Token`` on inbound requests.
+
+    By default every request is verified.  An app behind a Dapr sidecar
+    should pass *protected_paths*, the exact paths of its user-facing routes:
+    the sidecar calls the app itself (``/dapr/config``, ``/dapr/subscribe``,
+    health checks, actor and workflow routes) with no user token, and those
+    calls must not be refused.  Any other path then passes through
+    unverified, with no caller set, so a sidecar route added later is never
+    blocked.
 
     The verified caller is read with :func:`verified_user`.  The
     unnamespaced ``request.state.user`` slot is left alone — it belongs to
@@ -59,7 +67,11 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         from diagrid.identity.asgi import OAuthMiddleware, verified_user
 
         app = FastAPI()
-        app.add_middleware(OAuthMiddleware, config=OAuthConfig(scopes={"agent.invoke"}))
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(scopes={"agent.invoke"}),
+            protected_paths={"/invoke"},
+        )
 
         @app.post("/invoke")
         async def invoke(request: Request):
@@ -77,10 +89,14 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         app,
         config: Optional[OAuthConfig] = None,
         verifier: Optional[TokenVerifier] = None,
+        protected_paths: Optional[Iterable[str]] = None,
     ) -> None:
         super().__init__(app)
         self._config = config or OAuthConfig()
         self._verifier: Optional[TokenVerifier] = verifier
+        self._protected_paths: Optional[frozenset[str]] = (
+            None if protected_paths is None else frozenset(protected_paths)
+        )
 
     def _get_verifier(self) -> TokenVerifier:
         if self._verifier is not None:
@@ -94,6 +110,13 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         return self._verifier
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        if (
+            self._protected_paths is not None
+            and request.url.path not in self._protected_paths
+        ):
+            clear_current_token()
+            return await call_next(request)
+
         raw_header = request.headers.get(USER_TOKEN_HEADER, "")
         token = _trim_bearer(raw_header)
 
