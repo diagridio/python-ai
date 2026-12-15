@@ -126,14 +126,20 @@ puts it back on the calls your agent makes on the caller's behalf.
 pip install "diagrid[identity]"
 ```
 
-Two lines wire it up:
+A few lines wire it up:
 
 ```python
 from diagrid.identity import OAuthConfig
 from diagrid.identity.asgi import OAuthMiddleware
 
-app.add_middleware(OAuthMiddleware, config=OAuthConfig(scopes={"agent.invoke"}))
+app.add_middleware(
+    OAuthMiddleware,
+    config=OAuthConfig(scopes={"agent.invoke"}),
+    protected_paths={"/invoke"},
+)
 ```
+
+`protected_paths` lists the routes that need a user. The Dapr sidecar calls the app itself, at `/dapr/config`, health checks and actor routes, with no user token, so every other path passes through unverified. Leave it out and every request is verified, which refuses the sidecar's own calls. Paths are literal, not route templates, and are matched relative to any mount or `root_path`.
 
 ### Reading the verified caller
 

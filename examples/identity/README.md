@@ -12,7 +12,7 @@ Two examples of the `diagrid.identity` surface:
 
 ## How it works
 
-The install is two lines of app code:
+The install is a few lines of app code:
 
 ```python
 config = OAuthConfig()
@@ -30,7 +30,7 @@ sidecar's own calls. Issuer, audience and JWKS URI are left unset, so the
 sidecar's `/v1.0/metadata` endpoint supplies them. No scopes are required of every
 caller — the scope check is demonstrated in the handler instead.
 
-Three things follow from those two lines:
+Three things follow from those lines:
 
 - **Inbound verification** — `OAuthMiddleware` verifies `X-Diagrid-User-Token` on
   every request to a protected path and rejects a bad one with

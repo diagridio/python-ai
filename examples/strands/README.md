@@ -89,7 +89,8 @@ tool's error.
 The first request lists the tools as its caller, because older sidecars refuse
 a listing with no user. Newer sidecars allow listing tools with no user, but a
 tool call always needs one. Once the tools are listed, it starts the agent's
-workflow worker with `durable.start()`, so a run the worker resumes after a restart finds the tools.
+workflow worker with `durable.start()`, so a run the worker resumes after a
+restart finds the tools.
 Until that first request, a restarted app resumes no runs.
 Later callers reuse that list, and each of their tool calls is still authorized
 as their own run's user. A `DurableAgent` is a single conversation, so the

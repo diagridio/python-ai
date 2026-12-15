@@ -3,13 +3,14 @@
 
 """App-side identity surface for Catalyst agents.
 
-Two lines of app code buy verified inbound identity::
+A few lines of app code buy verified inbound identity on the user-facing
+routes, leaving the Dapr sidecar's own calls to the app unverified::
 
     from diagrid.identity import OAuthConfig
     from diagrid.identity.asgi import OAuthMiddleware
 
     oauth = OAuthConfig(scopes={"agent.invoke"})
-    app.add_middleware(OAuthMiddleware, config=oauth)
+    app.add_middleware(OAuthMiddleware, config=oauth, protected_paths={"/invoke"})
 
 Handlers read the verified caller with
 :func:`diagrid.identity.asgi.verified_user`::
