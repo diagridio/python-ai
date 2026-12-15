@@ -37,6 +37,7 @@ from strands.tools.mcp import MCPAgentTool  # noqa: E402
 import diagrid.agent.langgraph.mcp as lg_mcp  # noqa: E402
 from diagrid.agent.core.tool_names import (  # noqa: E402
     MAX_TOOL_NAME_LENGTH,
+    cap_tool_name,
     sanitize_tool_name,
 )
 from diagrid.agent.crewai import runner as crewai_runner  # noqa: E402
@@ -166,7 +167,7 @@ def _strands(name: str) -> Offer:
 def _core(name: str) -> Offer:
     # A custom framework names its own tools and runs its own loop, so the
     # core API's part is the helper it names them with.
-    tools = {sanitize_tool_name(name): SimpleNamespace(name=name)}
+    tools = {cap_tool_name(name): SimpleNamespace(name=name)}
     return Offer(list(tools), lambda model_name: tools[model_name].name)
 
 

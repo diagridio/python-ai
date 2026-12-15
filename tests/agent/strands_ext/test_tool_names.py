@@ -3,6 +3,7 @@
 
 """The tool names the Strands durable loops send the model."""
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -12,6 +13,7 @@ import pytest
 pytest.importorskip("strands")
 
 from mcp.types import Tool  # noqa: E402
+from strands import tool  # noqa: E402
 from strands.tools.mcp import MCPAgentTool  # noqa: E402
 
 from diagrid.agent.core.tool_names import (  # noqa: E402
@@ -136,3 +138,22 @@ def test_names_that_collide_are_refused():
     capped = sanitize_tool_name(LONG_TOOL_NAME)
     with pytest.raises(ValueError, match=capped):
         model_tool_specs(_tools(LONG_TOOL_NAME, capped))
+
+
+def test_long_function_tool_is_found_and_run_by_its_capped_name():
+    def work() -> str:
+        """Do the work."""
+        return "done"
+
+    decorated = tool(name=LONG_TOOL_NAME)(work)
+    tools = {decorated.tool_name: decorated}
+    [spec] = model_tool_specs(tools)
+    found = find_tool(tools, spec["name"])
+    assert found is decorated
+
+    async def run() -> list[Any]:
+        use = {"toolUseId": "t0", "name": spec["name"], "input": {}}
+        return [event async for event in found.stream(use, {})]
+
+    result = asyncio.run(run())[-1]
+    assert "done" in str(result)
