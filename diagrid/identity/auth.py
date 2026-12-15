@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
+_DEFAULT_SIDECAR_HOST = "127.0.0.1"
+_DEFAULT_SIDECAR_PORT = "3500"
 
 # httpx2 copies a request's ``extensions`` onto each redirect hop it builds,
 # so an origin stamped on the first hop survives to be compared against later
@@ -43,6 +45,7 @@ _AUTH_EXTENSION = "diagrid_identity_auth"
 
 __all__ = [
     "DiagridIdentityAuth",
+    "default_sidecar_url",
     "session_error_from_response",
     "workflow_session_headers",
 ]
@@ -60,6 +63,13 @@ def _warn_once(message: str, *args: object) -> None:
     logger.warning(message, *args)
 
 
+def default_sidecar_url() -> str:
+    """The app's own sidecar, as the Dapr environment names it."""
+    host = os.environ.get("DAPR_RUNTIME_HOST") or _DEFAULT_SIDECAR_HOST
+    port = os.environ.get("DAPR_HTTP_PORT") or _DEFAULT_SIDECAR_PORT
+    return os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
+
+
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
     """Whether *url* has the sidecar's origin.
 
@@ -68,9 +78,7 @@ def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool
     to different processes.
     """
     if not sidecar_url:
-        host = os.environ.get("DAPR_RUNTIME_HOST") or "127.0.0.1"
-        port = os.environ.get("DAPR_HTTP_PORT") or "3500"
-        sidecar_url = os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
+        sidecar_url = default_sidecar_url()
     try:
         target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
     except (ValueError, httpx2.InvalidURL):
