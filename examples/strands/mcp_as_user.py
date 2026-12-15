@@ -18,6 +18,7 @@ from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_502_BAD_GATEWAY
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.tools.mcp import MCPClient
+from strands.types.exceptions import MCPClientInitializationError
 
 from diagrid.agent.strands import DurableAgent
 from diagrid.identity import OAuthConfig, UserTokenRejectedError
@@ -83,6 +84,13 @@ def ask(request: Request) -> JSONResponse:
             return JSONResponse({"result": durable(task)})
     except UserTokenRejectedError as error:
         return JSONResponse({"error": error.code}, status_code=HTTP_401_UNAUTHORIZED)
+    except MCPClientInitializationError as error:
+        # The sidecar answers 404 for an MCP server that is missing or that this
+        # app ID has no access to, which the MCP client reports as a failed start.
+        hint = f"is MCP server {MCP_SERVER!r} there, and is this app ID granted access?"
+        return JSONResponse(
+            {"error": f"{error} ({hint})"}, status_code=HTTP_502_BAD_GATEWAY
+        )
     except (TimeoutError, RuntimeError) as error:
         # The run timed out or its workflow failed.
         return JSONResponse({"error": str(error)}, status_code=HTTP_502_BAD_GATEWAY)
