@@ -4,10 +4,16 @@
 """Run Strands tool activities as the workflow run's user.
 
 A shared ``MCPClient`` sends requests from a thread started long before the
-activity, so it cannot carry the activity's session.  With an
-``mcp_client_factory`` each MCP tool activity builds its own client from
-``mcp_client_factory(DiagridIdentityAuth(session))`` and stops it after the
-call.  Build that client on :class:`diagrid.identity.http.AsyncClient`: it
+activity, so it cannot carry the activity's session.  Each MCP tool activity
+instead builds its own client, bound to the session, and stops it after the
+call:
+
+- a tool listed by :func:`diagrid.agent.strands.mcp_client` gets a client to
+  its own server, from :meth:`SidecarMCPClient.for_session`;
+- any other MCP tool gets ``mcp_client_factory(DiagridIdentityAuth(session))``
+  when a factory is set, else runs on its shared client with a warning.
+
+Build a factory's client on :class:`diagrid.identity.http.AsyncClient`: it
 raises a :class:`WorkflowSessionError` when the sidecar refuses the session,
 and the activity then fails as non-retryable with the model-visible text from
 :func:`map_session_error`, which the workflow hands the model as a tool error.
@@ -63,12 +69,15 @@ def require_identity_extra(mcp_client_factory: Optional[McpClientFactory]) -> No
         ImportError: *mcp_client_factory* is set and ``diagrid[identity]`` is
             not installed.
     """
-    if mcp_client_factory is None:
-        return
+    if mcp_client_factory is not None:
+        _require_identity_extra("mcp_client_factory")
+
+
+def _require_identity_extra(feature: str) -> None:
+    """Raise :class:`ImportError` naming *feature* without the identity extra."""
     if importlib.util.find_spec(IDENTITY_EXTRA_MODULE) is None:
         raise ImportError(
-            "mcp_client_factory needs the identity extra: "
-            "pip install 'diagrid[identity]'"
+            f"{feature} needs the identity extra: pip install 'diagrid[identity]'"
         )
 
 
@@ -78,18 +87,30 @@ def _is_mcp_tool(tool: Any) -> bool:
     return isinstance(tool, MCPAgentTool)
 
 
+PER_ACTIVITY_HINT = (
+    "list it with mcp_client() or pass mcp_client_factory to build one per activity"
+)
+WHOLE_AGENT_HINT = "run the agent with DurableAgent to call each MCP tool as the user"
+
+
 def warn_shared_mcp_tools(
-    tools: Iterable[Any], session: Optional[WorkflowSession]
+    tools: Iterable[Any],
+    session: Optional[WorkflowSession],
+    hint: str = PER_ACTIVITY_HINT,
 ) -> None:
-    """Warn, without credentials, for each MCP tool a session run cannot use as the user."""
+    """Warn, without credentials, for each MCP tool a session run cannot use as the user.
+
+    *hint* says how to fix it on the caller's path.
+    """
     if session is None:
         return
     for tool in tools:
         if _is_mcp_tool(tool):
             logger.warning(
                 "tool=%s | runs on a shared MCPClient, so its calls cannot act as "
-                "the run's user; pass mcp_client_factory to build one per activity",
+                "the run's user; %s",
                 tool.tool_name,
+                hint,
             )
 
 
@@ -126,17 +147,31 @@ async def _collect(stream: Any) -> list[Any]:
     return [event async for event in stream]
 
 
-async def _run_on_own_client(
+def _session_client(
     tool: Any,
-    tool_use: Any,
     session: Optional[WorkflowSession],
-    factory: McpClientFactory,
-) -> list[Any]:
-    from strands.tools.mcp import MCPAgentTool
+    factory: Optional[McpClientFactory],
+) -> Optional[MCPClient]:
+    """A new client for MCP *tool*, bound to *session*, else ``None``.
 
+    A tool listed by :func:`~diagrid.agent.strands.mcp_client` gets a client
+    to its own server; any other gets one from *factory*, when set.
+    """
+    from diagrid.agent.strands.mcp import SidecarMCPClient
+
+    listed_by = getattr(tool, "mcp_client", None)
+    if isinstance(listed_by, SidecarMCPClient):
+        return listed_by.for_session(session)
+    if factory is None:
+        return None
     from diagrid.identity.auth import DiagridIdentityAuth
 
-    client = factory(DiagridIdentityAuth(session))
+    return factory(DiagridIdentityAuth(session))
+
+
+async def _run_on_own_client(tool: Any, tool_use: Any, client: MCPClient) -> list[Any]:
+    from strands.tools.mcp import MCPAgentTool
+
     try:
         await asyncio.to_thread(client.start)
     except Exception as e:
@@ -183,8 +218,10 @@ async def run_tool(
     Raises:
         NonRetryableError: the sidecar refused the run's session.
     """
-    if mcp_client_factory is not None and _is_mcp_tool(tool):
-        return await _run_on_own_client(tool, tool_use, session, mcp_client_factory)
+    if _is_mcp_tool(tool):
+        client = _session_client(tool, session, mcp_client_factory)
+        if client is not None:
+            return await _run_on_own_client(tool, tool_use, client)
     warn_shared_mcp_tools([tool], session)
     try:
         return await _collect(tool.stream(tool_use, {}))

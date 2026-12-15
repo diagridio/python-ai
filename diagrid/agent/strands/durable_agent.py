@@ -99,7 +99,8 @@ class DurableAgent:
                 ``"schedule-planner"`` → ``dapr.strands.SchedulePlanner.workflow``).
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
-                Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                Not needed for tools listed by ``mcp_client``, which never use
+                it.  Build its transport on ``diagrid.identity.http.AsyncClient`` so a
                 refused session fails the call as non-retryable.  Needs the
                 ``identity`` extra; without it this raises ``ImportError``.
         """

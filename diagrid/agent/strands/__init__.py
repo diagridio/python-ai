@@ -68,6 +68,7 @@ from diagrid.agent.strands.activities import (
     register_tool_activities,
     ToolActivityRegistry,
 )
+from diagrid.agent.strands.mcp import SidecarMCPClient, mcp_client
 from diagrid.agent.strands.version import __version__
 
 __all__ = [
@@ -93,6 +94,9 @@ __all__ = [
     "create_tool_activity",
     "register_tool_activities",
     "ToolActivityRegistry",
+    # MCP servers behind the sidecar
+    "SidecarMCPClient",
+    "mcp_client",
     # Version
     "__version__",
 ]

@@ -25,7 +25,7 @@ from diagrid.agent.crewai.workflow import (
     get_registered_tool,
     register_tool,
 )
-from diagrid.identity.auth import EXECUTION_HEADER, SESSION_HEADER
+from diagrid.identity.auth import API_TOKEN_HEADER, EXECUTION_HEADER, SESSION_HEADER
 from diagrid.identity.outbound import USER_TOKEN_HEADER
 from diagrid.identity.workflow import workflow_session
 
@@ -33,7 +33,13 @@ from .session_ctx import SessionCtx
 
 REVOKED = "revoked-grant"
 FORBIDDEN = "forbidden-grant"  # the server refuses with a plain 403
-_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER, "x-trace")
+_HEADERS = (
+    SESSION_HEADER,
+    EXECUTION_HEADER,
+    USER_TOKEN_HEADER,
+    API_TOKEN_HEADER,
+    "x-trace",
+)
 NO_SESSION = b'{"error": "workflow.no_session"}'
 # The same server under another origin: a redirect there leaves the sidecar.
 OTHER_HOST = "localhost"
@@ -219,6 +225,7 @@ def test_session_headers_reach_the_server(server_config):
         SESSION_HEADER: "grant-a",
         EXECUTION_HEADER: "exec-a",
         USER_TOKEN_HEADER: None,
+        API_TOKEN_HEADER: None,
         "x-trace": "t",
     }
     assert server_config.headers == {"x-trace": "t", USER_TOKEN_HEADER: "static-token"}
@@ -277,6 +284,74 @@ def test_a_redirect_off_the_sidecar_carries_no_session(
     assert off_origin_hits, "the redirect was not followed"
     for headers in off_origin_hits:
         assert SESSION_HEADER not in headers and EXECUTION_HEADER not in headers
+
+
+def _register_whoami(url, headers=None):
+    register_tool(
+        "whoami",
+        SessionMCPTool(
+            get_registered_tool("whoami")._tool,
+            MCPServerHTTP(url=url, headers=headers),
+        ),
+    )
+
+
+def test_the_api_token_reaches_the_sidecar(sidecar_url, server_config):
+    _register_whoami(f"{sidecar_url}/mcp", {API_TOKEN_HEADER: "api-secret"})
+    seen = _call(SessionCtx("grant-a", "exec-a"))
+    assert seen[API_TOKEN_HEADER] == "api-secret"
+
+
+def test_a_redirect_off_the_sidecar_carries_no_config_headers(
+    sidecar_url, server_config, off_origin_hits
+):
+    _register_whoami(
+        f"{sidecar_url}/redirect-mcp", {API_TOKEN_HEADER: "api-secret", "x-trace": "t"}
+    )
+    off_origin_hits.clear()
+    _call(SessionCtx("grant-a", "exec-a"))
+    assert off_origin_hits, "the redirect was not followed"
+    for headers in off_origin_hits:
+        assert API_TOKEN_HEADER not in headers
+        assert "x-trace" not in headers
+
+
+def test_a_listing_redirected_off_the_sidecar_carries_no_api_token(
+    sidecar_url, monkeypatch, off_origin_hits
+):
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", sidecar_url)
+    server = MCPServerHTTP(
+        url=f"{sidecar_url}/redirect-mcp", headers={API_TOKEN_HEADER: "api-secret"}
+    )
+    agent = Agent(
+        role="r", goal="g", backstory="b", llm="openai/gpt-4o-mini", mcps=[server]
+    )
+    off_origin_hits.clear()
+    with workflow_session(SessionCtx("grant-a", "exec-a")):
+        assert [t.name for t in resolve_session_mcp_tools(agent)]
+    assert off_origin_hits, "the redirect was not followed"
+    for headers in off_origin_hits:
+        assert API_TOKEN_HEADER not in headers
+
+
+def test_a_server_off_the_sidecar_gets_its_headers_but_no_api_token(
+    sidecar_url, server_config, monkeypatch, off_origin_hits
+):
+    """A server called directly keeps its own headers; the sidecar's token stays."""
+    port = sidecar_url.rsplit(":", 1)[1]
+    # Another port, so the fake server is no longer the sidecar.
+    monkeypatch.setenv("DAPR_HTTP_ENDPOINT", "http://127.0.0.1:1")
+    _register_whoami(
+        f"http://{OTHER_HOST}:{port}/mcp",
+        {API_TOKEN_HEADER: "api-secret", "x-trace": "t"},
+    )
+    off_origin_hits.clear()
+    seen = _call(SessionCtx("grant-a", "exec-a"))
+    assert seen[API_TOKEN_HEADER] is None
+    assert seen["x-trace"] == "t"
+    assert off_origin_hits
+    for headers in off_origin_hits:
+        assert API_TOKEN_HEADER not in headers
 
 
 def test_a_listing_redirected_off_the_sidecar_carries_no_session(

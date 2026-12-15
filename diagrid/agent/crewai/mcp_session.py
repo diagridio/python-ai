@@ -12,9 +12,11 @@ session.  That client sends the session only to the sidecar and only while a
 request stays on the origin first called, drops any credential header set on
 the server config, and raises a
 :class:`~diagrid.identity.errors.WorkflowSessionError` when the sidecar
-refuses the session.  The user's config is never changed, and concurrent runs
-never share a client.  Stdio servers and plain string references cannot carry
-a session, so they are skipped with a warning.
+refuses the session.  The config's other headers go only to the origin first
+called, and ``dapr-api-token`` only to the sidecar, so a redirect to another
+host carries none of them.  The user's config is never changed, and
+concurrent runs never share a client.  Stdio servers and plain string
+references cannot carry a session, so they are skipped with a warning.
 
 Over SSE, the message endpoint a server names on its own root is kept under
 the sidecar route the stream was opened on, or refused at connect when the
@@ -49,7 +51,11 @@ from mcp.client.streamable_http import streamable_http_client
 from typing_extensions import Self
 
 from diagrid.agent.crewai.sse_endpoint import EndpointGuard
-from diagrid.identity.auth import DiagridIdentityAuth
+from diagrid.identity.auth import (
+    API_TOKEN_HEADER,
+    DiagridIdentityAuth,
+    _drop_off_sidecar,
+)
 from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.http import AsyncClient
 from diagrid.identity.workflow import WorkflowSession, _current_workflow_session
@@ -100,12 +106,19 @@ def _identity_client(
     session: Optional[WorkflowSession],
     response_hooks: Optional[list[Callable[[httpx2.Response], Any]]] = None,
 ) -> httpx2.AsyncClient:
+    # A server called directly keeps its own headers, but none follows a
+    # redirect to another origin, and the API token goes to the sidecar only.
+    request_hooks = (
+        [_drop_off_sidecar(headers, None, sidecar_only=(API_TOKEN_HEADER,))]
+        if headers
+        else []
+    )
     return AsyncClient(
         auth=DiagridIdentityAuth(session),
         headers=headers,
         follow_redirects=True,
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, read=SSE_READ_TIMEOUT_SECONDS),
-        event_hooks={"response": response_hooks or []},
+        event_hooks={"request": request_hooks, "response": response_hooks or []},
     )
 
 
