@@ -81,6 +81,7 @@ from .activity_stream import (
 from .interrupts import (
     ROUTER_INTERRUPT_ERROR,
     DroppedInterrupt,
+    RunEndedOnInterrupt,
     TaskResumes,
     interrupt_config,
     interrupt_payloads,
@@ -573,6 +574,10 @@ class _Run:
     resumed: Optional[Dict[str, Any]] = None
     #: The attempt of each unit's output the run used (see ``stream_attempts``).
     attempts: Dict[str, str] = field(default_factory=dict)
+    #: Whether a node's ``interrupt()`` ends the run instead of pausing it.
+    end_on_interrupt: bool = False
+    #: Whether the run ended on an interrupt, so it keeps no thread state.
+    ended_on_interrupt: bool = False
 
     @property
     def output_channels(self) -> Optional[List[str]]:
@@ -640,6 +645,7 @@ def _new_run(ctx: DaprWorkflowContext, workflow_input: GraphWorkflowInput) -> _R
         ),
         route_in_node=route_in_node,
         thread_state=thread_state,
+        end_on_interrupt=workflow_input.end_on_interrupt,
     )
 
 
@@ -655,7 +661,8 @@ def agent_workflow(
 
     A run on a thread with a checkpointer starts from the thread's last state
     with the input applied to it, and keeps the state it ends with as the
-    thread's: both through activities (see ``thread_state``).
+    thread's: both through activities (see ``thread_state``). A run that ends
+    on an interrupt (``end_on_interrupt``) keeps nothing.
     """
     workflow_input = _workflow_input(ctx, input_data)
     run = _new_run(ctx, workflow_input)
@@ -665,7 +672,7 @@ def agent_workflow(
             ctx, thread_id, run.channel_state, run.retry_policy
         )
     output = yield from _run_graph(run, workflow_input)
-    if run.thread_state:
+    if run.thread_state and not run.ended_on_interrupt:
         output = yield from save_thread(ctx, thread_id, output, run.retry_policy)
     return output
 
@@ -746,6 +753,9 @@ def _run_step(
         )
     except _SessionRefused as refused:
         return [], [], str(refused)
+    except RunEndedOnInterrupt as ended:
+        run.ended_on_interrupt = True
+        return [], [], str(ended)
     record_attempts(run.attempts, step, run.executed[-1], outputs)
     failed = next((o for o in outputs if o.error), None)
     if failed:

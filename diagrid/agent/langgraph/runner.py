@@ -650,6 +650,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         thread_id: Optional[str],
         config: Optional[Dict[str, Any]],
         workflow_id: Optional[str],
+        end_on_interrupt: bool = False,
     ) -> _RunSetup:
         """Everything ``invoke`` and ``run_async`` settle before scheduling the run."""
         if not self._started:
@@ -688,6 +689,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             thread_state=named
             and self._continue_threads
             and self._thread_store is not None,
+            end_on_interrupt=end_on_interrupt,
         ).to_dict()
         json.dumps(workflow_input)
         return _RunSetup(workflow_id, thread_id, run_config, trace, workflow_input)
@@ -879,6 +881,7 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
         config: Optional[Dict[str, Any]] = None,
         workflow_id: Optional[str] = None,
         poll_interval: float = 0.5,
+        end_on_interrupt: bool = False,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Run the graph asynchronously with event streaming.
 
@@ -890,11 +893,17 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
                 JSON raise ``ValueError``, and ``recursion_limit`` bounds the steps
             workflow_id: Optional workflow instance ID (generated if not provided)
             poll_interval: How often to poll for workflow status (seconds)
+            end_on_interrupt: A node that calls ``interrupt()`` ends the run
+                with an error instead of pausing it for a resume, and the run
+                keeps nothing as its thread's state. For a caller that has no
+                way to send a resume.
 
         Yields:
             Event dictionaries with workflow progress updates
         """
-        run = self._prepare_run(input, thread_id, config, workflow_id)
+        run = self._prepare_run(
+            input, thread_id, config, workflow_id, end_on_interrupt=end_on_interrupt
+        )
         workflow_id, thread_id, trace = run.workflow_id, run.thread_id, run.trace
 
         logger.info(f"Starting workflow: {workflow_id}")

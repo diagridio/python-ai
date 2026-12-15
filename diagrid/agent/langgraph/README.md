@@ -493,6 +493,11 @@ needed for this.
   interrupts must be answered all in one resume, with one value or a dict
   naming every one of them; a dict that names only some is a `422`
   (`ValueError` in Python).
+- A caller that has no way to send a resume starts the run with
+  `run_async(..., end_on_interrupt=True)`. Then `interrupt()` does not pause
+  the run: it ends with `status` `error` and an `error` naming the node, and
+  the run keeps nothing as its thread's state, so the thread's next run starts
+  from the state before this one. `AgentcoreRunner` starts its runs this way.
 
 ### Limits
 

@@ -19,10 +19,14 @@ from diagrid.agent.langgraph.models import ChannelState, ExecuteNodeInput
 from diagrid.agent.langgraph.streaming import STREAM_RUN_KEY
 from diagrid.agent.langgraph.workflow import execute_node_activity
 
+from diagrid.agent.langgraph.state import DaprMemoryCheckpointer
+
+from .golden_harness import _FakeDaprTest, _FakeWorkflowClient
 from .log_helpers import LogClient, log_runner
 from .streaming_helpers import _collect, _Ctx, serve_app
 from .test_reconnect_helpers import frames
 from .test_runner import _RunnerTestCase
+from .thread_helpers import MemoryStateStore
 
 
 class _State(TypedDict, total=False):
@@ -251,3 +255,49 @@ class TestInProcessResume(_RunnerTestCase):
         )
         self.assertEqual(rest[-1][1], "workflow_completed")
         self.assertIn("after", [list(d)[0] for _, e, d in rest if e == "updates"])
+
+
+class TestEndOnInterrupt(_FakeDaprTest):
+    """``run_async(end_on_interrupt=True)``: an interrupt ends the run instead."""
+
+    def _runner(self, name: str) -> Any:
+        runner = DaprWorkflowGraphRunner(
+            graph=_approval_graph(),
+            name=name,
+            checkpointer=DaprMemoryCheckpointer(state_store=MemoryStateStore()),  # type: ignore[arg-type]
+        )
+        runner._started = True
+        runner._workflow_client = _FakeWorkflowClient(runner)  # type: ignore[assignment]
+        return runner
+
+    async def _run(self, runner: Any, **kwargs: Any) -> list:
+        return [
+            event
+            async for event in runner.run_async(
+                INPUT, thread_id="t-1", poll_interval=0.01, **kwargs
+            )
+        ]
+
+    def test_an_interrupt_ends_the_run_with_an_error(self):
+        import asyncio
+
+        events = asyncio.run(self._run(self._runner("end-int"), end_on_interrupt=True))
+        final = events[-1]
+        self.assertEqual(final["type"], "workflow_completed")
+        self.assertEqual(final["status"], "error")
+        self.assertIn("Node 'ask' called interrupt()", final["error"])
+
+    def test_the_run_keeps_no_thread_state(self):
+        import asyncio
+
+        runner = self._runner("end-thread")
+        asyncio.run(self._run(runner, end_on_interrupt=True))
+        store = runner._thread_store._checkpointer._store  # type: ignore[union-attr]
+        self.assertEqual(store.data, {})
+
+    def test_the_flag_is_in_the_workflow_input_only_when_set(self):
+        runner = self._runner("end-input")
+        on = runner._prepare_run(INPUT, "t-1", None, None, end_on_interrupt=True)
+        off = runner._prepare_run(INPUT, "t-1", None, None)
+        self.assertTrue(on.workflow_input["end_on_interrupt"])
+        self.assertNotIn("end_on_interrupt", off.workflow_input)

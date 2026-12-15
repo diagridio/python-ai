@@ -512,6 +512,9 @@ class GraphWorkflowInput:
         thread_state: The run starts from its thread's last state and keeps
             the state it ends with as the thread's (the runner has a
             checkpointer).
+        end_on_interrupt: A node that calls ``interrupt()`` ends the run with
+            an error instead of pausing it for a resume, and the run keeps
+            nothing as its thread's state.
     """
 
     graph_config: GraphConfig
@@ -523,6 +526,7 @@ class GraphWorkflowInput:
     config: Optional[Dict[str, Any]] = None
     thread_id: Optional[str] = None
     thread_state: bool = False
+    end_on_interrupt: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -538,6 +542,8 @@ class GraphWorkflowInput:
             data["strict_limit"] = True
         if self.thread_state:
             data["thread_state"] = True
+        if self.end_on_interrupt:
+            data["end_on_interrupt"] = True
         return data
 
     @classmethod
@@ -552,6 +558,7 @@ class GraphWorkflowInput:
             config=data.get("config"),
             thread_id=data.get("thread_id"),
             thread_state=bool(data.get("thread_state", False)),
+            end_on_interrupt=bool(data.get("end_on_interrupt", False)),
         )
 
 

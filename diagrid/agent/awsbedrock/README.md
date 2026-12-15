@@ -49,6 +49,8 @@ AgentcoreRunner(runner).serve()
 
 HolmesGPT's runner is not supported. Its runs can wait for a tool approval, and the AgentCore HTTP contract has no request to send one.
 
+A LangGraph or Deep Agents graph that calls `interrupt()`, for example a Deep Agent with `interrupt_on`, has no way to be resumed either. `AgentcoreRunner` starts its runs with `end_on_interrupt=True`: an interrupt ends the run with an error, `/invocations` answers `500` with that error, and the session's next task starts a new run. The interrupted turn is not kept in the thread.
+
 ## How It Works
 
 - **One run per session.** AgentCore sends its session ID in the `x-amzn-bedrock-agentcore-runtime-session-id` header. Each task runs as the workflow instance named after that ID. A request that arrives while the session's run is unfinished does not start a new run: it waits for that run and answers with its result. So a request after a container restart resumes the interrupted run.

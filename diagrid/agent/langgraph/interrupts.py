@@ -306,6 +306,13 @@ def resume_values(pending: Sequence[Dict[str, Any]], resume: Any) -> Dict[str, A
     return {i: resume for i in ids}
 
 
+class RunEndedOnInterrupt(Exception):
+    """A node called ``interrupt()`` in a run that ends instead of pausing.
+
+    Its message is the error the run ends with.
+    """
+
+
 def settle_interrupts(
     run: Any,
     outputs: List[ExecuteNodeOutput],
@@ -319,6 +326,8 @@ def settle_interrupts(
 
     ``rerun`` runs the tasks at the given positions again with their resume
     values and returns their new outputs; ``publish`` sets the custom status.
+    A run started with ``end_on_interrupt`` raises :class:`RunEndedOnInterrupt`
+    instead of waiting.
     """
     resumes: Dict[int, List[Any]] = {}
     while True:
@@ -329,6 +338,12 @@ def settle_interrupts(
         ]
         if not pending:
             return outputs
+        if run.end_on_interrupt:
+            nodes = ", ".join(sorted({f"'{p['node']}'" for p in pending}))
+            raise RunEndedOnInterrupt(
+                f"Node {nodes} called interrupt(), and this run ends on an "
+                "interrupt instead of waiting for a resume"
+            )
         run.interrupt_seq += 1
         run.interrupt = {"seq": run.interrupt_seq, "step": step, "interrupts": pending}
         publish(run)
