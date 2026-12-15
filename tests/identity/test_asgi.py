@@ -487,6 +487,7 @@ class TestProtectedPaths:
             (set(), ValueError),
             ({"ask"}, ValueError),
             ({"/users/{user_id}"}, ValueError),
+            ({"/users/*"}, ValueError),
         ],
     )
     def test_misconfigured_paths_are_refused(self, paths, error):
@@ -545,7 +546,18 @@ class TestExemptPaths:
         assert resp.json() == {"user": False, "token": None}
         verifier.verify.assert_not_called()
 
-    @pytest.mark.parametrize("path", ["/users/alice", "/daprx", "/new-route", "/"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/users/alice",
+            "/daprx",
+            "/actorsX/id",
+            "/healthz-old",
+            "/Dapr/config",
+            "/new-route",
+            "/",
+        ],
+    )
     def test_other_paths_require_a_user(self, path):
         client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
 
@@ -572,6 +584,7 @@ class TestExemptPaths:
             ({"dapr"}, ValueError),
             ({"/"}, ValueError),
             ({"/users/{user_id}"}, ValueError),
+            ({"/dapr/*"}, ValueError),
         ],
     )
     def test_misconfigured_paths_are_refused(self, paths, error):
@@ -583,6 +596,51 @@ class TestExemptPaths:
             OAuthMiddleware(
                 MagicMock(), protected_paths={"/ask"}, exempt_paths={"/dapr"}
             )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "//users/alice",
+            "/users//alice",
+            # Collapsed, this is /new/dapr, not under /dapr.
+            "/new//dapr",
+        ],
+    )
+    def test_repeated_slashes_still_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        # An absolute URL, or the client reads a leading "//" as a host.
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"
+
+    @pytest.mark.parametrize("path", ["//dapr/config", "/dapr//config", "/healthz/"])
+    def test_repeated_slashes_on_an_exempt_path_pass(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 200
+        verifier.verify.assert_not_called()
+
+    def test_root_path_does_not_skip_verification(self):
+        client = TestClient(
+            self._app(_mock_verifier()),
+            root_path="/api",
+            raise_server_exceptions=False,
+        )
+
+        assert client.get("/api/users/alice").status_code == 401
+        assert client.get("/api/dapr/config").status_code == 200
+
+    def test_mount_does_not_skip_verification(self):
+        parent = Starlette(routes=[Mount("/api", app=self._app(_mock_verifier()))])
+        client = TestClient(parent, raise_server_exceptions=False)
+
+        assert client.get("/api/users/alice").status_code == 401
+        assert client.get("/api/dapr/config").status_code == 200
 
 
 class TestVerifiedUserAccessor:
