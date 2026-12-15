@@ -3,8 +3,10 @@
 
 """Runner for executing CrewAI agents as Dapr Workflows."""
 
+import hashlib
 import json
 import logging
+import re
 import threading
 import uuid
 from collections import Counter
@@ -38,6 +40,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# LLM providers (OpenAI, Bedrock) reject tool names longer than this.
+_MAX_TOOL_NAME_LENGTH = 64
+# Hex digits of the hash that keeps a shortened tool name unique.
+_TOOL_NAME_HASH_LENGTH = 8
+_INVALID_TOOL_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
+_REPEATED_UNDERSCORES = re.compile(r"_+")
+_UNKNOWN_TOOL_NAME = "unknown_tool"
+
 # Concurrent runs list MCP tools from activity threads, and the name check and
 # the registration must be one step, or two listings could both claim a name.
 _mcp_registration_lock = threading.Lock()
@@ -50,6 +60,29 @@ def _mcp_identity(tool: Any) -> Optional[tuple[str, str]]:
     if server is None or name is None:
         return None
     return (str(server.url), str(name))
+
+
+def _sanitize_tool_name(name: str) -> str:
+    """Make *name* a valid tool name for LLM providers: ``^[a-zA-Z0-9_-]{1,64}$``.
+
+    A longer name is cut and ends in a hash of the whole name,
+    as CrewAI's own ``sanitize_tool_name`` does,
+    so two names that share a long prefix stay distinct.
+    The hash is SHA-256, never Python's ``hash()``,
+    so a name is the same in every process and on every replay.
+    Unlike CrewAI it keeps case and hyphens,
+    so names within the limit stay as runs already recorded them.
+    """
+    sanitized = _INVALID_TOOL_NAME_CHARS.sub("_", name)
+    sanitized = _REPEATED_UNDERSCORES.sub("_", sanitized).strip("_")
+    if not sanitized:
+        return _UNKNOWN_TOOL_NAME
+    if len(sanitized) <= _MAX_TOOL_NAME_LENGTH:
+        return sanitized
+    digest = hashlib.sha256(sanitized.encode()).hexdigest()[:_TOOL_NAME_HASH_LENGTH]
+    suffix = f"_{digest}"
+    prefix = sanitized[: _MAX_TOOL_NAME_LENGTH - len(suffix)].rstrip("_-")
+    return prefix + suffix
 
 
 def _same_mcp_tool(registered: Any, tool: Any) -> bool:
@@ -230,16 +263,14 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         return definitions
 
     def _get_tool_name(self, tool: Any) -> str:
-        """Get the name of a tool, sanitized for OpenAI API compatibility.
+        """Get the name of a tool, sanitized for LLM provider compatibility.
 
-        OpenAI requires tool names to match pattern: ^[a-zA-Z0-9_-]+$
         CrewAI's @tool decorator sets `name` to the description string,
         so we prefer the underlying function name when available.
+        CrewAI names an MCP tool after its server URL plus the tool,
+        which can run past the 64-character limit, so the name is capped too.
         """
-        import re
-
-        name = None
-
+        name: Optional[str]
         # Try to get the underlying function name first (for @tool decorated functions)
         if hasattr(tool, "func") and hasattr(tool.func, "__name__"):
             name = tool.func.__name__
@@ -253,18 +284,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         else:
             name = str(type(tool).__name__)
 
-        # Sanitize the name to match OpenAI's pattern: ^[a-zA-Z0-9_-]+$
-        if name:
-            # Replace spaces and invalid chars with underscores
-            sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", name)
-            # Remove consecutive underscores
-            sanitized = re.sub(r"_+", "_", sanitized)
-            # Remove leading/trailing underscores
-            sanitized = sanitized.strip("_")
-            if sanitized:
-                return sanitized
-
-        return "unknown_tool"
+        return _sanitize_tool_name(name) if name else _UNKNOWN_TOOL_NAME
 
     def _create_tool_definition(self, tool: Any) -> ToolDefinition:
         """Create a serializable tool definition from a CrewAI tool."""
