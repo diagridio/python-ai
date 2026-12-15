@@ -14,10 +14,12 @@ import httpx
 import httpx2
 import pytest
 from dapr.ext.workflow import PropagatedHistory, PropagationScope
+from langchain_core.tools import StructuredTool
 from dapr.ext.workflow._durabletask import task
 from dapr.ext.workflow._durabletask.internal import protos as pb
 
 import diagrid.agent.langgraph.mcp as lg_mcp
+from diagrid.agent.core.tool_names import MAX_TOOL_NAME_LENGTH, sanitize_tool_name
 import diagrid.identity.workflow as wf
 from diagrid.agent.langgraph.mcp import (
     IdentityClientFactory,
@@ -50,6 +52,7 @@ ELSEWHERE = "http://mcp.elsewhere.invalid"
 MCP_PATH = "/v1.0/invoke/mcp-tools/method/mcp"
 PROTOCOL_VERSION = "2025-11-25"
 API_TOKEN_HEADER = "dapr-api-token"
+LONG_TOOL_NAME = "list_" + "recently_updated_" * 4 + "repository_issues"
 
 _ADD_TOOL = {
     "name": "add",
@@ -92,6 +95,7 @@ class _Seen:
     execution: Optional[str]
     user_token: Optional[str]
     api_token: Optional[str]
+    tool: Optional[str] = None
 
 
 @dataclass
@@ -101,12 +105,14 @@ class FakeMcpServer:
     ``redirect_to`` makes the sidecar answer every POST with a 307 to that
     origin; ``refuse_with`` makes it refuse ``refuse_on`` with that response;
     ``sse`` makes it answer requests as a one-event SSE stream instead.
+    ``tool_name`` is the name it lists its one tool under.
     """
 
     redirect_to: Optional[str] = None
     sse: bool = False
     refuse_with: Optional[Callable[[], httpx2.Response]] = None
     refuse_on: str = "tools/list"
+    tool_name: str = "add"
     seen: List[_Seen] = field(default_factory=list)
 
     def transport(self) -> httpx2.MockTransport:
@@ -124,6 +130,7 @@ class FakeMcpServer:
                 execution=request.headers.get(EXECUTION_HEADER),
                 user_token=request.headers.get(USER_TOKEN_HEADER),
                 api_token=request.headers.get(API_TOKEN_HEADER),
+                tool=body.get("params", {}).get("name"),
             )
         )
         if request.method != "POST":
@@ -136,7 +143,11 @@ class FakeMcpServer:
             return httpx2.Response(202)
         if body["method"] == self.refuse_on and self.refuse_with:
             return self.refuse_with()
-        answer = {"jsonrpc": "2.0", "id": body["id"], "result": _result(body)}
+        answer = {
+            "jsonrpc": "2.0",
+            "id": body["id"],
+            "result": _result(body, self.tool_name),
+        }
         if self.sse:
             return httpx2.Response(
                 200,
@@ -149,7 +160,7 @@ class FakeMcpServer:
         return [s for s in self.seen if s.origin == origin]
 
 
-def _result(body: Dict[str, Any]) -> Dict[str, Any]:
+def _result(body: Dict[str, Any], tool_name: str) -> Dict[str, Any]:
     method = body["method"]
     if method == "initialize":
         return {
@@ -158,7 +169,7 @@ def _result(body: Dict[str, Any]) -> Dict[str, Any]:
             "serverInfo": {"name": "fake", "version": "1"},
         }
     if method == "tools/list":
-        return {"tools": [_ADD_TOOL]}
+        return {"tools": [{**_ADD_TOOL, "name": tool_name}]}
     if method == "tools/call":
         args = body["params"]["arguments"]
         text = str(args["a"] + args["b"])
@@ -315,6 +326,45 @@ class TestToolsAreListedPerRun:
 
         lists = [s.session for s in server.seen if s.rpc == "tools/list"]
         assert lists == ["grant-a", "grant-a", "grant-b", "grant-b"]
+
+
+class TestLongToolNames:
+    def test_long_name_is_capped_and_still_calls_the_server_tool(self, server):
+        server.tool_name = LONG_TOOL_NAME
+        names: List[str] = []
+        results: List[Any] = []
+        connection = sidecar_connection(SIDECAR + MCP_PATH)
+
+        async def agent(state: Dict[str, Any]) -> Dict[str, Any]:
+            [tool] = await load_run_tools(connection)
+            names.append(tool.name)
+            blocks = await tool.ainvoke({"a": 2, "b": 3})
+            results.append("".join(block["text"] for block in blocks))
+            return {"q": "done"}
+
+        register_node("agent", agent)
+
+        assert ExecuteNodeOutput.from_dict(_run(_Ctx())).error is None
+        assert names == [sanitize_tool_name(LONG_TOOL_NAME)]
+        assert len(names[0]) <= MAX_TOOL_NAME_LENGTH
+        assert results == ["5"]
+        calls = [s.tool for s in server.seen if s.rpc == "tools/call"]
+        assert calls == [LONG_TOOL_NAME]
+
+    @pytest.mark.parametrize("name", ["add", "files.read", "my__tool", "_helper"])
+    def test_name_within_the_limit_keeps_the_same_tool(self, name):
+        tool = _named_tool(name)
+        assert lg_mcp._with_model_names([tool])[0] is tool
+
+    def test_names_that_collide_are_refused(self):
+        capped = sanitize_tool_name(LONG_TOOL_NAME)
+        tools = [_named_tool(LONG_TOOL_NAME), _named_tool(capped)]
+        with pytest.raises(ValueError, match=capped):
+            lg_mcp._with_model_names(tools)
+
+
+def _named_tool(name: str) -> StructuredTool:
+    return StructuredTool.from_function(func=lambda: "", name=name, description="d")
 
 
 class TestRefusedSession:

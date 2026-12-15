@@ -1,10 +1,14 @@
+import base64
 import logging
+import os
 import time
 from unittest.mock import MagicMock, patch
 
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt import PyJWKClient
+from jwt.algorithms import RSAAlgorithm
 
 from diagrid.identity import (
     IdentityNotConfiguredError,
@@ -872,3 +876,57 @@ class TestClaimCheckOrder:
         with pytest.raises(TokenVerificationError) as exc_info:
             _verify_with_mocked_keys(verifier, token, private_key.public_key())
         assert exc_info.value.code == expected, name
+
+
+class TestUnknownKeyTypes:
+    """A key type the library does not know must not break the whole key set.
+
+    Issuers are expected to publish post-quantum ML-DSA keys (``kty: AKP``)
+    next to their RSA and EC keys. A JWKS library that rejects the set at the
+    first unknown key would fail every token, including ones still signed
+    RS256. PyJWT skips such keys today; this pins that, so a library upgrade
+    that changes it fails here rather than at a customer.
+
+    Only the network fetch is patched: PyJWT's own key-set parsing and key
+    selection run for real.
+    """
+
+    _ISSUER = "https://oidc.example.com"
+
+    @staticmethod
+    def _ml_dsa_jwk():
+        # An ML-DSA-44 public key is 1312 bytes (FIPS 204). The bytes are
+        # arbitrary: nothing may try to use this key.
+        pub = base64.urlsafe_b64encode(os.urandom(1312)).rstrip(b"=").decode()
+        return {
+            "kty": "AKP",
+            "alg": "ML-DSA-44",
+            "kid": "ml-dsa",
+            "use": "sig",
+            "pub": pub,
+        }
+
+    def test_rs256_token_verifies_when_the_key_set_also_holds_an_akp_key(self):
+        private_key = _generate_rsa_keypair()
+        rsa_jwk = RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+        rsa_jwk.update({"kid": "rsa", "alg": "RS256", "use": "sig"})
+        # The unknown key comes first, so a library that stops at it never
+        # reaches the RSA key.
+        jwks = {"keys": [self._ml_dsa_jwk(), rsa_jwk]}
+        token = _sign_token(
+            private_key,
+            {
+                "sub": "alice@example.com",
+                "iss": self._ISSUER,
+                "exp": int(time.time()) + 3600,
+            },
+            headers={"kid": "rsa"},
+        )
+
+        verifier = JWKSVerifier(
+            issuer=self._ISSUER, jwks_uri="https://example.com/jwks.json"
+        )
+        with patch.object(PyJWKClient, "fetch_data", return_value=jwks):
+            result = verifier.verify(token)
+
+        assert result["sub"] == "alice@example.com"
