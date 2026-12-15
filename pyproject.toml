@@ -205,8 +205,12 @@ diagrid = ["py.typed"]
 
 [tool.uv]
 exclude-newer = "1 days"
-# dapr and dapr-agents are released by the Dapr maintainers, so their fixes
-# are taken the day they ship rather than after the one-day cooldown.
+# dapr-agents is released by the same team, so its fixes are taken the day
+# they ship rather than after the one-day cooldown.
+# The dapr entry is temporary: the dapr 1.19.1 wheel was uploaded on
+# 2026-12-14 and the one-day cooldown would not admit it yet. Remove it once
+# 1.19.1 is a day old, so dapr goes back to the cooldown every other
+# dependency gets.
 exclude-newer-package = { dapr = "0 days", dapr-agents = "0 days" }
 # Allow pre-release packages when required by a dependency. HolmesGPT pulls
 # in ``azure-mgmt-sql>=4.0.0b21`` (the 4.x line is still in beta on PyPI);
