@@ -62,7 +62,7 @@ _tools_listed = False
 
 
 def _list_tools_once() -> None:
-    """List the tools as the first caller: a server that requires a user refuses none."""
+    """List the tools as the first caller, so the list is the one a user sees."""
     global _tools_listed
     if not _tools_listed:
         with mcp_client_factory(DiagridIdentityAuth()) as client:

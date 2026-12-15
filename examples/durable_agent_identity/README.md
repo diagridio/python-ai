@@ -57,8 +57,8 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
 
 The token must come from the identity provider the project federates. Leave
 `USER_TOKEN` unset to start the run with no user. Against an MCP server that
-requires a user, the example then exits at startup, when its tool listing is
-refused (see the note at the end).
+requires a user, the agent still starts and lists its tools, and only its tool
+call is refused, with a 401 (see the note at the end).
 
 ### Against OneBox
 
@@ -74,10 +74,11 @@ USER_TOKEN=<the user's access token> diagrid dev run --id durable-agent-identity
 ```
 
 Once the run starts, it should print the tool's answer for that user. Without
-`USER_TOKEN`, the example exits at startup, as the note below explains.
+`USER_TOKEN`, the run starts too, and its answer reports the refused tool call, as
+the note below explains.
 
 The agent lists its tools once, at startup, before any run and with no user. The
-sidecar refuses every request without a user to a server with `requireUser: true`,
-that listing included, and `connect_streamable_http` then raises, so the example
-exits before it starts a run. Against such a server the run gets past startup only
-once the listing is let through without a user.
+sidecar lets that listing through without a user, even to a server with
+`requireUser: true`, so the agent starts either way. What it refuses without a
+user is the tool call: a run started with no user gets a 401 when it calls
+`whoami`, and the agent's answer reports the error.

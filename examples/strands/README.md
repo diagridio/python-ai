@@ -84,8 +84,8 @@ outside `acting_as` starts its run with no user. When the sidecar refuses the
 run's session, the tool call fails without retries and the model sees why as the
 tool's error.
 
-The first request lists the tools as its caller, because the server refuses a
-listing with no user, and only then starts the agent's workflow worker with
+The first request lists the tools as its caller, so the list is the one the
+server shows a user, and only then starts the agent's workflow worker with
 `durable.start()`, so a run the worker resumes after a restart finds the tools.
 Until that first request, a restarted app resumes no runs.
 Later callers reuse that list, and each of their tool calls is still authorized
