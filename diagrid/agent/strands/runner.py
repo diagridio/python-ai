@@ -23,6 +23,7 @@ from .session import (
     run_tool,
     session_error_result,
 )
+from .tool_specs import find_tool, model_tool_specs
 from .workflow import WorkflowOutput
 
 if TYPE_CHECKING:
@@ -182,9 +183,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             system_prompt = input_data.get("system_prompt", "")
 
             try:
-                tool_specs = [
-                    tool.tool_spec for tool in agent_ref.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent_ref.tool_registry.registry)
 
                 async def _call() -> tuple[list[Any], str]:
                     from strands.event_loop.streaming import process_stream
@@ -253,7 +252,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             tool_input = input_data.get("tool_input", {})
 
             try:
-                tool = agent_ref.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent_ref.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "toolUseId": tool_use_id,

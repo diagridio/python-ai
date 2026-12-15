@@ -30,6 +30,7 @@ from diagrid.agent.strands.session import (
     run_tool,
     session_error_result,
 )
+from diagrid.agent.strands.tool_specs import find_tool, model_tool_specs
 from diagrid.identity.workflow import workflow_session
 from diagrid.identity.start import workflow_client
 
@@ -160,9 +161,7 @@ class DurableAgent:
 
             try:
                 # Get tool specs
-                tool_specs = [
-                    tool.tool_spec for tool in agent.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent.tool_registry.registry)
 
                 # Call the model and process stream using Strands' built-in parser
                 async def _call() -> tuple[list[Any], str]:
@@ -255,7 +254,7 @@ class DurableAgent:
             )
 
             try:
-                tool = agent.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "tool_use_id": tool_use_id,

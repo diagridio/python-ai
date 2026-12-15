@@ -10,11 +10,11 @@ import pytest
 from crewai.mcp.config import MCPServerHTTP
 from crewai.tools.mcp_native_tool import MCPNativeTool
 
+from diagrid.agent.core.tool_names import MAX_TOOL_NAME_LENGTH
 from diagrid.agent.crewai import mcp_session, runner as runner_mod
 from diagrid.agent.crewai import workflow as workflow_mod
 from diagrid.agent.crewai.mcp_session import SessionMCPTool
 from diagrid.agent.crewai.models import ExecuteToolInput, ToolCall
-from diagrid.agent.crewai.runner import _MAX_TOOL_NAME_LENGTH, _sanitize_tool_name
 from diagrid.agent.crewai.workflow import clear_tool_registry, get_registered_tool
 
 VALID_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -36,59 +36,6 @@ def _clean_registry():
     clear_tool_registry()
     yield
     clear_tool_registry()
-
-
-class TestSanitizeToolName:
-    def test_long_mcp_name_is_capped(self):
-        assert len(LONG_MCP_NAME) > _MAX_TOOL_NAME_LENGTH
-        capped = _sanitize_tool_name(LONG_MCP_NAME)
-        assert VALID_NAME.match(capped)
-        assert capped == LONG_MCP_CAPPED
-
-    def test_name_at_the_limit_is_unchanged(self):
-        name = "a" * _MAX_TOOL_NAME_LENGTH
-        assert _sanitize_tool_name(name) == name
-
-    def test_name_one_over_the_limit_is_capped(self):
-        capped = _sanitize_tool_name("a" * (_MAX_TOOL_NAME_LENGTH + 1))
-        assert len(capped) == _MAX_TOOL_NAME_LENGTH
-        assert re.fullmatch(r"a+_[0-9a-f]{8}", capped)
-
-    def test_long_names_with_a_shared_prefix_stay_distinct(self):
-        names = [f"{LONG_SERVER}_whoami", f"{LONG_SERVER}_whereami"]
-        capped = [_sanitize_tool_name(n) for n in names]
-        assert capped == [LONG_MCP_CAPPED, LONG_MCP_OTHER_CAPPED]
-
-    def test_name_is_stable(self):
-        assert _sanitize_tool_name(LONG_MCP_NAME) == _sanitize_tool_name(LONG_MCP_NAME)
-
-    @pytest.mark.parametrize("separator", ["_", "-"])
-    def test_cut_drops_a_trailing_separator(self, separator):
-        # The cut lands right after the separator, which is dropped.
-        capped = _sanitize_tool_name("a" * 54 + separator + "b" * 20)
-        assert re.fullmatch(r"a{54}_[0-9a-f]{8}", capped)
-
-    def test_cut_drops_a_run_of_trailing_separators(self):
-        capped = _sanitize_tool_name("a" * 53 + "-_-" + "b" * 20)
-        assert re.fullmatch(r"a{53}_[0-9a-f]{8}", capped)
-
-    def test_long_name_of_only_separators_is_still_valid(self):
-        capped = _sanitize_tool_name("-" * 80)
-        assert re.fullmatch(r"_[0-9a-f]{8}", capped)
-        assert VALID_NAME.match(capped)
-
-    @pytest.mark.parametrize(
-        "name,expected",
-        [
-            ("get weather", "get_weather"),
-            ("a//b", "a_b"),
-            ("__x__", "x"),
-            ("!!!", "unknown_tool"),
-            ("Get-Weather", "Get-Weather"),
-        ],
-    )
-    def test_short_names_keep_their_sanitizing(self, name, expected):
-        assert _sanitize_tool_name(name) == expected
 
 
 @pytest.fixture
@@ -149,7 +96,7 @@ def test_static_tool_with_a_long_function_name_is_capped(runner_cls):
     (definition,) = runner._get_agent_config().tool_definitions
     assert VALID_NAME.match(definition.name)
     assert definition.name.startswith("a_tool_whose_function_name")
-    assert len(definition.name) == _MAX_TOOL_NAME_LENGTH
+    assert len(definition.name) == MAX_TOOL_NAME_LENGTH
     assert get_registered_tool(definition.name) is static
 
 
