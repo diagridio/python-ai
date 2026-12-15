@@ -790,3 +790,30 @@ class TestSpecificFailuresSurviveTheBroadCatch:
 
         assert resp.status_code == 503
         assert resp.json() == {"error": "oauth.verifier_unavailable"}
+
+
+class TestProtectedPathsRepeatedSlashes:
+    """A path converter routes ``//ask`` as ``/ask``, so it must be verified too."""
+
+    def _app(self, verifier):
+        async def echo(request: Request) -> JSONResponse:
+            return JSONResponse({"user": verified_user(request) is not None})
+
+        app = Starlette(routes=[Route("/{path:path}", echo)])
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            protected_paths={"/ask"},
+        )
+        return app
+
+    @pytest.mark.parametrize("path", ["//ask", "/ask//", "///ask"])
+    def test_repeated_slashes_still_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        # An absolute URL, or the client reads a leading "//" as a host.
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"

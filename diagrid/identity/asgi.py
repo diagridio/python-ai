@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import contextmanager
 from typing import Iterable, Iterator, Optional
 
@@ -42,6 +43,10 @@ logger = logging.getLogger(__name__)
 # ``request.state`` is one namespace shared by every middleware in the stack,
 # so the verified caller is namespaced rather than parked on ``state.user``.
 _STATE_ATTRIBUTE = "diagrid_user"
+
+# A path converter (``{path:path}``) routes ``//items/42`` as ``/items/42``,
+# so repeated slashes are collapsed before a path is matched.
+_REPEATED_SLASHES = re.compile(r"/{2,}")
 
 __all__ = ["OAuthMiddleware", "acting_as_verified_caller", "verified_user"]
 
@@ -298,8 +303,12 @@ def _route_path(scope: Scope) -> str:
 
 
 def _normalise_path(path: str) -> str:
-    """*path* without a trailing slash, so ``/ask`` and ``/ask/`` are one route."""
-    return path.rstrip("/") or "/"
+    """*path* with repeated slashes collapsed and no trailing slash.
+
+    ``/ask``, ``/ask/`` and ``//ask`` are one route, so none of them can
+    reach a protected handler unverified.
+    """
+    return _REPEATED_SLASHES.sub("/", path).rstrip("/") or "/"
 
 
 def _path_set(paths: Iterable[str], name: str) -> frozenset[str]:
