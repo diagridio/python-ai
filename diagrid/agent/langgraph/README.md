@@ -494,10 +494,13 @@ needed for this.
   naming every one of them; a dict that names only some is a `422`
   (`ValueError` in Python).
 - A caller that has no way to send a resume starts the run with
-  `run_async(..., end_on_interrupt=True)`. Then `interrupt()` does not pause
-  the run: it ends with `status` `error` and an `error` naming the node, and
-  the run keeps nothing as its thread's state, so the thread's next run starts
-  from the state before this one. `AgentcoreRunner` starts its runs this way.
+  `run_async(..., end_on_interrupt=True)` or `invoke(..., end_on_interrupt=True)`.
+  Then `interrupt()` does not pause the run: it ends with `status` `error` and
+  an `error` naming the node. The run keeps the state from before the
+  interrupted node as its thread's state. That state can break the thread's
+  later runs: a Deep Agent with `interrupt_on` interrupts after the model asked
+  for a tool call, so the thread ends with a tool call and no tool result,
+  which many model providers reject. `AgentcoreRunner` starts its runs this way.
 
 ### Limits
 

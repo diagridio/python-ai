@@ -836,9 +836,9 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             poll_interval: How often to poll for workflow status (seconds)
             timeout: Optional timeout in seconds
             end_on_interrupt: A node that calls ``interrupt()`` ends the run
-                with an error instead of pausing it for a resume, and the run
-                keeps nothing as its thread's state. For a caller that has no
-                way to send a resume.
+                with an error instead of pausing it for a resume. The run keeps
+                the state from before the interrupted node as its thread's
+                state. For a caller that has no way to send a resume.
 
         Returns:
             Final output values from the graph
@@ -901,9 +901,9 @@ class DaprWorkflowGraphRunner(BaseWorkflowRunner):
             workflow_id: Optional workflow instance ID (generated if not provided)
             poll_interval: How often to poll for workflow status (seconds)
             end_on_interrupt: A node that calls ``interrupt()`` ends the run
-                with an error instead of pausing it for a resume, and the run
-                keeps nothing as its thread's state. For a caller that has no
-                way to send a resume.
+                with an error instead of pausing it for a resume. The run keeps
+                the state from before the interrupted node as its thread's
+                state. For a caller that has no way to send a resume.
 
         Yields:
             Event dictionaries with workflow progress updates

@@ -285,11 +285,12 @@ class TestEndOnInterrupt(_FakeDaprTest):
         self.assertEqual(final["status"], "error")
         self.assertIn("Node 'ask' called interrupt()", final["error"])
 
-    def test_the_run_keeps_no_thread_state(self):
+    def test_the_run_keeps_the_state_from_before_the_interrupt(self):
         runner = self._runner("end-thread")
         asyncio.run(self._run(runner, end_on_interrupt=True))
-        store = runner._thread_store._checkpointer._store  # type: ignore[union-attr]
-        self.assertEqual(store.data, {})
+        saved = runner._thread_store.load("t-1")  # type: ignore[union-attr]
+        self.assertEqual(saved["values"]["log"], ["start"])
+        self.assertNotIn("answer", saved["values"])
 
     def test_invoke_raises_instead_of_returning_the_interrupt(self):
         runner = self._runner("end-invoke")

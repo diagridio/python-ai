@@ -513,8 +513,8 @@ class GraphWorkflowInput:
             the state it ends with as the thread's (the runner has a
             checkpointer).
         end_on_interrupt: A node that calls ``interrupt()`` ends the run with
-            an error instead of pausing it for a resume, and the run keeps
-            nothing as its thread's state.
+            an error instead of pausing it for a resume. The run keeps the
+            state from before the interrupted node as its thread's state.
     """
 
     graph_config: GraphConfig

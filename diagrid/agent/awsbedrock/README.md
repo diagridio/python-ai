@@ -49,7 +49,7 @@ AgentcoreRunner(runner).serve()
 
 HolmesGPT's runner is not supported. Its runs can wait for a tool approval, and the AgentCore HTTP contract has no request to send one.
 
-A LangGraph or Deep Agents graph that calls `interrupt()`, for example a Deep Agent with `interrupt_on`, has no way to be resumed either. `AgentcoreRunner` starts its runs with `end_on_interrupt=True`: an interrupt ends the run with an error, `/invocations` answers `500` with that error, and the session's next task starts a new run. The interrupted turn is not kept in the thread.
+A LangGraph or Deep Agents graph that calls `interrupt()`, for example a Deep Agent with `interrupt_on`, has no way to be resumed either. `AgentcoreRunner` starts its runs with `end_on_interrupt=True`: an interrupt ends the run with an error, `/invocations` answers `500` with that error, and the session's next task starts a new run. The thread keeps the interrupted turn up to the node that called `interrupt()`. For a Deep Agent with `interrupt_on`, that leaves a tool call with no tool result in the thread, and many model providers reject the session's later turns.
 
 ## How It Works
 
