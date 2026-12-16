@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import Scope
 
 from diagrid.identity import (
     OAuthConfig,
@@ -42,11 +44,38 @@ logger = logging.getLogger(__name__)
 # so the verified caller is namespaced rather than parked on ``state.user``.
 _STATE_ATTRIBUTE = "diagrid_user"
 
+# A path converter (``{path:path}``) routes ``//items/42`` as ``/items/42``,
+# so repeated slashes are collapsed before a path is matched.
+_REPEATED_SLASHES = re.compile(r"/{2,}")
+
 __all__ = ["OAuthMiddleware", "acting_as_verified_caller", "verified_user"]
 
 
 class OAuthMiddleware(BaseHTTPMiddleware):
-    """Verifies ``X-Diagrid-User-Token`` on every inbound request.
+    """Verifies ``X-Diagrid-User-Token`` on inbound requests.
+
+    By default every request is verified.  An app behind a Dapr sidecar
+    should pass *protected_paths*, the exact paths of its user-facing routes:
+    the sidecar calls the app itself (``/dapr/config``, ``/dapr/subscribe``,
+    health checks, actor and workflow routes) with no user token, and those
+    calls must not be refused.  Any other path then passes through
+    unverified, with no caller set, so a sidecar route added later is never
+    blocked.  Paths are literal, not route templates, with a trailing slash
+    ignored.
+
+    An app with route templates (``/users/{user_id}``) passes *exempt_paths*
+    instead: every request is verified except those under one of its
+    entries, each matching that path and every path below it, for example
+    ``{"/dapr", "/actors", "/healthz"}`` for the sidecar's calls.  A route
+    added later is then verified unless it is exempted too.  Pass one of
+    *protected_paths* and *exempt_paths*, not both.
+
+    Both lists hold full paths as this app sees them: a parent app's mount
+    or ``root_path`` is not part of them, but the prefix of a ``Mount``
+    inside this app is, because the middleware runs before that mount
+    strips it.  A ``Route("/ask")`` under this app's ``Mount("/api")`` is
+    listed as ``/api/ask``.  Entries are literal, not wildcards.  Websocket
+    connections are never verified.
 
     The verified caller is read with :func:`verified_user`.  The
     unnamespaced ``request.state.user`` slot is left alone — it belongs to
@@ -59,7 +88,11 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         from diagrid.identity.asgi import OAuthMiddleware, verified_user
 
         app = FastAPI()
-        app.add_middleware(OAuthMiddleware, config=OAuthConfig(scopes={"agent.invoke"}))
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(scopes={"agent.invoke"}),
+            protected_paths={"/invoke"},
+        )
 
         @app.post("/invoke")
         async def invoke(request: Request):
@@ -77,10 +110,35 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         app,
         config: Optional[OAuthConfig] = None,
         verifier: Optional[TokenVerifier] = None,
+        protected_paths: Optional[Iterable[str]] = None,
+        exempt_paths: Optional[Iterable[str]] = None,
     ) -> None:
         super().__init__(app)
+        if protected_paths is not None and exempt_paths is not None:
+            raise ValueError("pass protected_paths or exempt_paths, not both")
         self._config = config or OAuthConfig()
         self._verifier: Optional[TokenVerifier] = verifier
+        self._protected_paths: Optional[frozenset[str]] = (
+            None
+            if protected_paths is None
+            else _path_set(protected_paths, "protected_paths")
+        )
+        self._exempt_paths: Optional[frozenset[str]] = (
+            None if exempt_paths is None else _exempt_path_set(exempt_paths)
+        )
+
+    def _skips(self, scope: Scope) -> bool:
+        """Whether the request at *scope* passes through unverified."""
+        if self._protected_paths is None and self._exempt_paths is None:
+            return False
+        path = _normalise_path(_route_path(scope))
+        if self._protected_paths is not None:
+            return path not in self._protected_paths
+        assert self._exempt_paths is not None
+        return any(
+            path == prefix or path.startswith(prefix + "/")
+            for prefix in self._exempt_paths
+        )
 
     def _get_verifier(self) -> TokenVerifier:
         if self._verifier is not None:
@@ -94,6 +152,10 @@ class OAuthMiddleware(BaseHTTPMiddleware):
         return self._verifier
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        if self._skips(request.scope):
+            clear_current_token()
+            return await call_next(request)
+
         raw_header = request.headers.get(USER_TOKEN_HEADER, "")
         token = _trim_bearer(raw_header)
 
@@ -154,8 +216,10 @@ def verified_user(request: Request) -> Optional[VerifiedUser]:
     """The verified caller on *request*, or ``None``.
 
     ``None`` means the request carried no ``X-Diagrid-User-Token`` and the
-    config allowed that (``require_auth=False``); a token that was present
-    but invalid never reaches a handler.
+    config allowed that (``require_auth=False``), or its path is not one of
+    the middleware's *protected_paths* or is under one of its
+    *exempt_paths*; a token that was present but invalid
+    never reaches a protected handler.
     """
     user = getattr(request.state, _STATE_ATTRIBUTE, None)
     return user if isinstance(user, VerifiedUser) else None
@@ -218,6 +282,59 @@ def _warn_not_startable() -> None:
         "identity provider, and have callers reach the agent directly, to start "
         "runs as the caller"
     )
+
+
+def _route_path(scope: Scope) -> str:
+    """The path the router matches on: ``path`` with ``root_path`` removed.
+
+    Under a mount or ``--root-path`` the ASGI ``path`` carries the prefix
+    while routes are declared without it, so matching the raw path would let
+    a protected route through unverified.  Mirrors Starlette's own
+    route-path rule so the middleware and the router agree.
+    """
+    path: str = scope["path"]
+    root_path: str = scope.get("root_path", "")
+    if not root_path or not path.startswith(root_path):
+        return path
+    if path == root_path:
+        return ""
+    if path[len(root_path)] == "/":
+        return path[len(root_path) :]
+    return path
+
+
+def _normalise_path(path: str) -> str:
+    """*path* with repeated slashes collapsed and no trailing slash.
+
+    ``/ask``, ``/ask/`` and ``//ask`` are one route, so none of them can
+    reach a protected handler unverified.
+    """
+    return _REPEATED_SLASHES.sub("/", path).rstrip("/") or "/"
+
+
+def _path_set(paths: Iterable[str], name: str) -> frozenset[str]:
+    if isinstance(paths, str):
+        raise TypeError(f"{name} must be a collection of paths, not a str")
+    normalised = set()
+    for path in paths:
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError(f"{name} entry {path!r} must start with '/'")
+        if "{" in path or "*" in path:
+            raise ValueError(
+                f"{name} entry {path!r} is a route template or pattern; "
+                "list literal paths"
+            )
+        normalised.add(_normalise_path(path))
+    if not normalised:
+        raise ValueError(f"{name} is empty; pass None to verify every request")
+    return frozenset(normalised)
+
+
+def _exempt_path_set(paths: Iterable[str]) -> frozenset[str]:
+    normalised = _path_set(paths, "exempt_paths")
+    if "/" in normalised:
+        raise ValueError("exempt_paths entry '/' would exempt every request")
+    return normalised
 
 
 def _trim_bearer(value: str) -> str:
