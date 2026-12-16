@@ -8,23 +8,13 @@ import logging
 import uuid
 from typing import Any, AsyncIterator, Generator, Optional, TYPE_CHECKING
 
-from dapr.ext.workflow import TaskFailedError
-
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
-from diagrid.identity.workflow import workflow_session
 
+from .agent_loop import make_execute_tool_activity, run_agent_loop
 from .history import HistoryStore, resolve_window_size, trim_history
-from .session import (
-    SESSION_PROPAGATION,
-    McpClientFactory,
-    NonRetryableError,
-    require_identity_extra,
-    run_tool,
-    session_error_result,
-)
-from .tool_result import tool_result_from_event
-from .tool_specs import find_tool, model_tool_specs
+from .session import McpClientFactory, require_identity_extra
+from .tool_specs import model_tool_specs
 from .workflow import WorkflowOutput
 
 if TYPE_CHECKING:
@@ -244,49 +234,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         # ============================================================
         # Activity: Execute a single tool
         # ============================================================
-        def execute_tool_activity(ctx: Any, input_data: dict) -> dict:  # type: ignore[type-arg]
-            """Activity that executes a single tool."""
-            from strands.types.tools import ToolUse
-
-            tool_name = input_data.get("tool_name")
-            tool_use_id = input_data.get("tool_use_id")
-            tool_input = input_data.get("tool_input", {})
-
-            try:
-                tool = find_tool(agent_ref.tool_registry.registry, tool_name or "")
-                if not tool:
-                    return {
-                        "toolUseId": tool_use_id,
-                        "status": "error",
-                        "content": [{"text": f"Unknown tool: {tool_name}"}],
-                    }
-
-                tool_use: ToolUse = {
-                    "name": tool_name or "",
-                    "toolUseId": tool_use_id or "",
-                    "input": tool_input,
-                }
-
-                with workflow_session(ctx) as session:
-                    events = asyncio.run(
-                        run_tool(tool, tool_use, session, mcp_client_factory)
-                    )
-                result = events[-1] if events else None
-
-                return tool_result_from_event(result, tool_use_id)
-
-            except NonRetryableError:
-                raise
-            except Exception as e:
-                logger.error("execute_tool_activity failed for %s: %s", tool_name, e)
-                import traceback
-
-                traceback.print_exc()
-                return {
-                    "toolUseId": tool_use_id,
-                    "status": "error",
-                    "content": [{"text": f"Error: {str(e)}"}],
-                }
+        execute_tool_activity = make_execute_tool_activity(
+            agent_ref, mcp_client_factory
+        )
 
         # ============================================================
         # Workflow: Orchestrate model + tool calls
@@ -305,64 +255,15 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             messages: list[dict[str, Any]] = list(stored or []) + [
                 {"role": "user", "content": [{"text": task}]}
             ]
-            completed = False
-            final_text = ""
-            all_tool_calls: list[dict[str, Any]] = []
 
-            for iteration in range(max_iters):
-                model_result = yield ctx.call_activity(
-                    call_model_activity,
-                    input={
-                        "messages": messages,
-                        "system_prompt": system_prompt,
-                    },
-                )
-
-                if model_result.get("error"):
-                    final_text = f"Error: {model_result['error']}"
-                    break
-
-                tool_uses = model_result.get("tool_uses", [])
-                text = model_result.get("text", "")
-                stop_reason = model_result.get("stop_reason")
-                content = model_result.get("content", [])
-
-                messages.append({"role": "assistant", "content": content})
-
-                if not tool_uses or stop_reason == "end_turn":
-                    final_text = text
-                    completed = True
-                    break
-
-                tool_results = []
-                for tool_use in tool_uses:
-                    t_name = tool_use.get("name")
-                    t_id = tool_use.get("toolUseId")
-                    t_input = tool_use.get("input", {})
-
-                    all_tool_calls.append(
-                        {
-                            "tool_name": t_name,
-                            "tool_use_id": t_id,
-                            "input": t_input,
-                        }
-                    )
-
-                    try:
-                        result = yield ctx.call_activity(
-                            execute_tool_activity,
-                            input={
-                                "tool_name": t_name,
-                                "tool_use_id": t_id,
-                                "tool_input": t_input,
-                            },
-                            propagation=SESSION_PROPAGATION,
-                        )
-                    except TaskFailedError as e:
-                        result = session_error_result(e, t_id)
-                    tool_results.append({"toolResult": result})
-
-                messages.append({"role": "user", "content": tool_results})
+            final_text, all_tool_calls, completed = yield from run_agent_loop(
+                ctx,
+                messages,
+                system_prompt=system_prompt,
+                max_iterations=max_iters,
+                call_model_activity=call_model_activity,
+                execute_tool_activity=execute_tool_activity,
+            )
 
             if completed:
                 yield ctx.call_activity(
