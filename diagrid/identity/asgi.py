@@ -74,7 +74,8 @@ class OAuthMiddleware(BaseHTTPMiddleware):
     or ``root_path`` is not part of them, but the prefix of a ``Mount``
     inside this app is, because the middleware runs before that mount
     strips it.  A ``Route("/ask")`` under this app's ``Mount("/api")`` is
-    listed as ``/api/ask``.  Websocket connections are never verified.
+    listed as ``/api/ask``.  Entries are literal, not wildcards.  Websocket
+    connections are never verified.
 
     The verified caller is read with :func:`verified_user`.  The
     unnamespaced ``request.state.user`` slot is left alone — it belongs to
@@ -318,9 +319,10 @@ def _path_set(paths: Iterable[str], name: str) -> frozenset[str]:
     for path in paths:
         if not isinstance(path, str) or not path.startswith("/"):
             raise ValueError(f"{name} entry {path!r} must start with '/'")
-        if "{" in path:
+        if "{" in path or "*" in path:
             raise ValueError(
-                f"{name} entry {path!r} is a route template; list literal paths"
+                f"{name} entry {path!r} is a route template or pattern; "
+                "list literal paths"
             )
         normalised.add(_normalise_path(path))
     if not normalised:

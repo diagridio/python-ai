@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 _FRAMEWORK_NAME = "HolmesGPT"
 
+# The Dapr sidecar calls the app under these paths with no user token.
+# Every other route, the investigations included, needs a verified user.
+_SIDECAR_PATHS = frozenset({"/dapr", "/actors", "/healthz"})
+
 
 class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
     """Runs HolmesGPT investigations as durable Dapr Workflows.
@@ -566,12 +570,16 @@ class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
         Identity middleware is installed here rather than in
         ``BaseWorkflowRunner.serve()`` because HolmesGPT builds its own
         FastAPI app.  If the base runner gains middleware, keep this in sync.
+        The sidecar's own calls to the app (``/dapr/config``, health checks,
+        actor routes) carry no user token and pass through.
         """
         from diagrid.identity import OAuthConfig
         from diagrid.identity.asgi import OAuthMiddleware
 
         app = FastAPI()
-        app.add_middleware(OAuthMiddleware, config=OAuthConfig())
+        app.add_middleware(
+            OAuthMiddleware, config=OAuthConfig(), exempt_paths=_SIDECAR_PATHS
+        )
         runner = self
 
         @app.post("/investigations")
