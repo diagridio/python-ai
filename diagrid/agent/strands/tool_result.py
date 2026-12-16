@@ -32,20 +32,22 @@ def tool_result_from_event(event: Any, tool_use_id: str | None) -> dict[str, Any
     """Return the tool result that the last event of ``AgentTool.stream`` carries.
 
     An event that :func:`is_tool_result_event` accepts gives a copy of the
-    result it carries.
+    result it carries, with *tool_use_id* filled in if it has no ``toolUseId``.
     Any other value is the tool's raw output and becomes the text of a
     successful result.
 
     Args:
         event: The last event the tool's stream yielded.
-        tool_use_id: The ID of the tool use, for a result built from raw output.
+        tool_use_id: The ID of the tool use, for a result that carries none.
 
     Returns:
         A tool result with ``toolUseId``, ``status`` and ``content``.
     """
     result = _wrapped_result(event)
     if result is not None:
-        return dict(result)
+        copied = dict(result)
+        copied.setdefault("toolUseId", tool_use_id)
+        return copied
     return {
         "toolUseId": tool_use_id,
         "status": "success",

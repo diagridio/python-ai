@@ -102,6 +102,21 @@ def test_is_tool_result_event_rejects_other_values(event: Any) -> None:
     assert not is_tool_result_event(event)
 
 
+def test_missing_tool_use_id_is_filled_in_without_mutating_the_event() -> None:
+    inner = {"status": "success", "content": []}
+
+    result = tool_result_from_event({"tool_result": inner}, "t1")
+
+    assert result == {"toolUseId": "t1", "status": "success", "content": []}
+    assert "toolUseId" not in inner
+
+
+def test_existing_tool_use_id_is_kept() -> None:
+    event = {"toolResult": {"toolUseId": "t1", "status": "success", "content": []}}
+
+    assert tool_result_from_event(event, "other")["toolUseId"] == "t1"
+
+
 def test_raw_output_becomes_text() -> None:
     assert tool_result_from_event(42, "t1") == {
         "toolUseId": "t1",
