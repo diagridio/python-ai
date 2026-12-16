@@ -3,6 +3,7 @@
 
 """``interrupt()`` in a node: the run pauses durably and resumes with ``Command(resume=...)``."""
 
+import asyncio
 import json
 import operator
 import time
@@ -16,10 +17,9 @@ from typing_extensions import Annotated, TypedDict
 
 from diagrid.agent.langgraph import DaprWorkflowGraphRunner
 from diagrid.agent.langgraph.models import ChannelState, ExecuteNodeInput
-from diagrid.agent.langgraph.streaming import STREAM_RUN_KEY
-from diagrid.agent.langgraph.workflow import execute_node_activity
-
 from diagrid.agent.langgraph.state import DaprMemoryCheckpointer
+from diagrid.agent.langgraph.streaming import STREAM_RUN_KEY, GraphRunError
+from diagrid.agent.langgraph.workflow import execute_node_activity
 
 from .golden_harness import _FakeDaprTest, _FakeWorkflowClient
 from .log_helpers import LogClient, log_runner
@@ -279,8 +279,6 @@ class TestEndOnInterrupt(_FakeDaprTest):
         ]
 
     def test_an_interrupt_ends_the_run_with_an_error(self):
-        import asyncio
-
         events = asyncio.run(self._run(self._runner("end-int"), end_on_interrupt=True))
         final = events[-1]
         self.assertEqual(final["type"], "workflow_completed")
@@ -288,12 +286,22 @@ class TestEndOnInterrupt(_FakeDaprTest):
         self.assertIn("Node 'ask' called interrupt()", final["error"])
 
     def test_the_run_keeps_no_thread_state(self):
-        import asyncio
-
         runner = self._runner("end-thread")
         asyncio.run(self._run(runner, end_on_interrupt=True))
         store = runner._thread_store._checkpointer._store  # type: ignore[union-attr]
         self.assertEqual(store.data, {})
+
+    def test_invoke_raises_instead_of_returning_the_interrupt(self):
+        runner = self._runner("end-invoke")
+        with self.assertRaises(GraphRunError) as caught:
+            runner.invoke(
+                INPUT,
+                thread_id="t-1",
+                poll_interval=0.01,
+                timeout=10,
+                end_on_interrupt=True,
+            )
+        self.assertIn("Node 'ask' called interrupt()", str(caught.exception))
 
     def test_the_flag_is_in_the_workflow_input_only_when_set(self):
         runner = self._runner("end-input")
