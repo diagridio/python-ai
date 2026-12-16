@@ -165,6 +165,8 @@ class AdapterTest(unittest.TestCase):
                         langgraph_output(content),
                         awsbedrock_runner.LangGraphAdapter,
                     )
+                    # No request can resume a run paused by interrupt().
+                    self.assertTrue(runner._workflow_client.input["end_on_interrupt"])
 
     def test_unknown_runner_is_refused(self):
         with self.assertRaises(TypeError):

@@ -188,6 +188,11 @@ class LangGraphAdapter(TranscriptAdapter):
 
     When the runner keeps the thread's state, a run on the session's thread starts
     from the earlier turns, so the task is only the new request.
+
+    A graph that calls interrupt() would pause its run for a resume, which the
+    AgentCore HTTP contract has no request for. So the run is started with
+    end_on_interrupt: an interrupt ends it with an error, and the session's next
+    task starts a new run.
     """
 
     def build_task(self, runner, previous, payload: str) -> str:
@@ -198,7 +203,10 @@ class LangGraphAdapter(TranscriptAdapter):
     def start(self, runner, task: str, session_id: str):
         graph_input = {"messages": [{"role": "user", "content": task}]}
         return runner.run_async(
-            graph_input, thread_id=session_id, workflow_id=session_id
+            graph_input,
+            thread_id=session_id,
+            workflow_id=session_id,
+            end_on_interrupt=True,
         )
 
     def task(self, state) -> str:
