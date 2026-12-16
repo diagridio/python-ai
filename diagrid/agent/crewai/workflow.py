@@ -5,6 +5,8 @@
 
 import json
 import logging
+import threading
+from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, Callable, Generator, Optional
 
@@ -12,6 +14,18 @@ from dapr.ext.workflow import (
     DaprWorkflowContext,
     WorkflowActivityContext,
     RetryPolicy,
+    TaskFailedError,
+)
+
+# dapr 1.19.0 defines NonRetryableError only in this private module and does
+# not re-export it from dapr.ext.workflow; move to the public name once it does.
+from dapr.ext.workflow._durabletask.task import NonRetryableError
+
+from diagrid.identity.errors import WorkflowSessionError
+from diagrid.identity.workflow import (
+    SESSION_PROPAGATION,
+    map_session_error,
+    workflow_session,
 )
 
 from .models import (
@@ -36,7 +50,18 @@ logger = logging.getLogger(__name__)
 # Global tool registry - tools are registered by the runner
 _tool_registry: dict[str, Any] = {}
 _tool_definitions: dict[str, ToolDefinition] = {}
+# Called under the run's session; each registers its tools, returns their defs.
+_tool_sources: list[Callable[[], list[ToolDefinition]]] = []
 _default_workflow_input_factory: Optional[Callable[[str], dict[str, Any]]] = None
+
+# The registry is shared by every run on this replica, so the tools a source
+# listed are kept per run (workflow instance ID): the model sees, and a tool
+# call may use, only what that run's own listing showed.  Each run lists once
+# per replica, not on every LLM turn; the oldest runs are dropped past the cap.
+_RUN_LISTINGS_MAX = 1024
+_run_listings: "OrderedDict[str, list[ToolDefinition]]" = OrderedDict()
+_session_tool_names: set[str] = set()
+_run_listings_lock = threading.Lock()
 
 
 def register_tool(
@@ -77,7 +102,44 @@ def clear_tool_registry() -> None:
     global _default_workflow_input_factory
     _tool_registry.clear()
     _tool_definitions.clear()
+    _tool_sources.clear()
     _default_workflow_input_factory = None
+    with _run_listings_lock:
+        _run_listings.clear()
+        _session_tool_names.clear()
+
+
+def register_tool_source(source: Callable[[], list[ToolDefinition]]) -> None:
+    """Add tools listed per run, as its user, on the run's first LLM call."""
+    _tool_sources.append(source)
+
+
+def _run_tool_definitions(
+    ctx: WorkflowActivityContext, refresh: bool = False
+) -> list[ToolDefinition]:
+    """The tools the sources list for this run; call it under its session.
+
+    Listed on the run's first use on this replica and reused after that, so
+    a tool the server adds or removes mid-run shows up only when *refresh*
+    lists again.
+    """
+    run_id = ctx.workflow_id
+    if not refresh:
+        with _run_listings_lock:
+            cached = _run_listings.get(run_id)
+            if cached is not None:
+                _run_listings.move_to_end(run_id)
+                return cached
+    definitions: list[ToolDefinition] = []
+    for source in _tool_sources:
+        definitions.extend(source())
+    with _run_listings_lock:
+        _run_listings[run_id] = definitions
+        _run_listings.move_to_end(run_id)
+        while len(_run_listings) > _RUN_LISTINGS_MAX:
+            _run_listings.popitem(last=False)
+        _session_tool_names.update(d.name for d in definitions)
+    return definitions
 
 
 def agent_workflow(
@@ -136,6 +198,7 @@ def agent_workflow(
         llm_output_data = yield ctx.call_activity(
             call_llm_activity,
             input=llm_input.to_dict(),
+            propagation=SESSION_PROPAGATION,
             retry_policy=retry_policy,
         )
         llm_output = CallLlmOutput.from_dict(llm_output_data)
@@ -171,12 +234,29 @@ def agent_workflow(
                 session_id=workflow_input.session_id,
             )
 
-            tool_output_data = yield ctx.call_activity(
-                execute_tool_activity,
-                input=tool_input.to_dict(),
-                retry_policy=retry_policy,
-            )
-            tool_output = ExecuteToolOutput.from_dict(tool_output_data)
+            try:
+                tool_output_data = yield ctx.call_activity(
+                    execute_tool_activity,
+                    input=tool_input.to_dict(),
+                    retry_policy=retry_policy,
+                    propagation=SESSION_PROPAGATION,
+                )
+                tool_output = ExecuteToolOutput.from_dict(tool_output_data)
+            except TaskFailedError as e:
+                # Show any NonRetryableError to the LLM as the tool's error so
+                # it can answer the user.  The tool activity raises one only
+                # for a refused session (map_session_error); a new one raised
+                # there would reach the model the same way.
+                if e.details.error_type != NonRetryableError.__name__:
+                    raise
+                tool_output = ExecuteToolOutput(
+                    tool_result=ToolResult(
+                        tool_call_id=tool_call.id,
+                        tool_name=tool_call.name,
+                        result=None,
+                        error=e.details.message,
+                    )
+                )
 
             # Create tool result message — include error text so the
             # LLM can see what went wrong and self-correct.
@@ -292,7 +372,11 @@ def call_llm_activity(
 
         # Build tool definitions for the LLM
         tools: list[dict[str, Any]] = []
-        for tool_def in llm_input.agent_config.tool_definitions:
+        session_defs: list[ToolDefinition] = []
+        if _tool_sources:
+            with workflow_session(ctx):
+                session_defs = _run_tool_definitions(ctx)
+        for tool_def in [*llm_input.agent_config.tool_definitions, *session_defs]:
             func_schema: dict[str, Any] = {
                 "name": tool_def.name,
                 "description": tool_def.description,
@@ -409,7 +493,8 @@ def execute_tool_activity(
 ) -> dict[str, Any]:
     """Activity that executes a single CrewAI tool.
 
-    This activity:
+    This activity runs under the run's workflow session, so MCP tools call
+    their server as the run's user.  It:
     1. Gets the tool from the registry
     2. Executes the tool with the provided arguments
     3. Returns the result
@@ -420,12 +505,35 @@ def execute_tool_activity(
 
     Returns:
         ExecuteToolOutput as a dictionary
+
+    Raises:
+        NonRetryableError: The tool raised :class:`WorkflowSessionError`.
     """
+    with workflow_session(ctx):
+        return _execute_tool_call(ctx, input_data)
+
+
+def _listed_for_run(ctx: WorkflowActivityContext, name: str) -> bool:
+    """Whether this run's own listing shows the tool *name*."""
+    if any(d.name == name for d in _run_tool_definitions(ctx)):
+        return True
+    # Another replica, or a later turn, may have listed it after this one.
+    return any(d.name == name for d in _run_tool_definitions(ctx, refresh=True))
+
+
+def _execute_tool_call(
+    ctx: WorkflowActivityContext, input_data: dict[str, Any]
+) -> dict[str, Any]:
     tool_input = ExecuteToolInput.from_dict(input_data)
     tool_call = tool_input.tool_call
 
     # Get the tool from registry
     tool = get_registered_tool(tool_call.name)
+    if _tool_sources and (tool is None or tool_call.name in _session_tool_names):
+        # An MCP tool: allowed only when this run's own listing shows it, not
+        # because another run's listing registered the name on this replica.
+        listed = _listed_for_run(ctx, tool_call.name)
+        tool = get_registered_tool(tool_call.name) if listed else None
     tool_def = get_tool_definition(tool_call.name)
 
     if tool is None:
@@ -472,6 +580,9 @@ def execute_tool_activity(
         logger.error(f"Error executing tool '{tool_call.name}': {e}")
         if _span:
             _span.set_attribute("error", True)
+        if isinstance(e, WorkflowSessionError):
+            # The run's session is the same on every attempt, so skip retries.
+            raise map_session_error(e).activity_failure from None
         return ExecuteToolOutput(
             tool_result=ToolResult(
                 tool_call_id=tool_call.id,

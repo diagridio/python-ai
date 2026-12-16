@@ -6,7 +6,7 @@ The `catalyst-agents` chart is a batteries-included Helm chart for developing du
 
 Coupled with the [Diagrid Python package](https://pypi.org/project/diagrid/) you'll have everything at hand to get started in no time.
 
-See the [Diagrid QuickStarts repository](https://github.com/diagridio/catalyst-quickstarts) for getting started with building AI Agents with Catalyst.
+See the [Diagrid QuickStarts repository](https://github.com/diagrid-labs/diagrid-quickstarts) for getting started with building AI Agents with Catalyst.
 
 Get started with [Catalyst for free](https://diagrid.ws/get-catalyst).
 

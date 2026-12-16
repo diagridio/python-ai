@@ -13,7 +13,13 @@ from typing import Any, TypeVar
 
 from strands.types.tools import AgentTool, ToolUse
 
-from .tool_result import tool_result_from_event
+from diagrid.agent.strands.session import (
+    McpClientFactory,
+    require_identity_extra,
+    run_tool,
+)
+from diagrid.agent.strands.tool_result import tool_result_from_event
+from diagrid.identity.workflow import workflow_session
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +37,13 @@ class DaprToolActivity:
         tool: The underlying Strands AgentTool
         activity_name: The Dapr activity name
         retry_policy: Optional retry policy for the activity
+        mcp_client_factory: Builds a per-activity, session-bound ``MCPClient``
     """
 
     tool: AgentTool
     activity_name: str
     retry_policy: Any | None = None
+    mcp_client_factory: McpClientFactory | None = None
 
     @property
     def tool_name(self) -> str:
@@ -44,6 +52,8 @@ class DaprToolActivity:
 
     async def execute(self, ctx: Any, input_data: dict) -> dict:  # type: ignore[type-arg]
         """Execute the tool as a Dapr activity.
+
+        Runs as the run's user: schedule with ``propagation=SESSION_PROPAGATION``.
 
         Args:
             ctx: The Dapr activity context
@@ -62,8 +72,13 @@ class DaprToolActivity:
 
         # Execute the tool - let exceptions propagate for Dapr retry
         result_content: list[dict[str, Any]] = []
+        event: Any = None
 
-        async for event in self.tool.stream(tool_use, {}):
+        with workflow_session(ctx) as session:
+            events = await run_tool(
+                self.tool, tool_use, session, self.mcp_client_factory
+            )
+        for event in events:
             # Collect results from the tool stream
             if isinstance(event, dict):
                 if isinstance(event.get("tool_result"), dict) or isinstance(
@@ -97,6 +112,7 @@ def create_tool_activity(
     tool: AgentTool,
     activity_prefix: str = "strands_tool_",
     retry_policy: Any | None = None,
+    mcp_client_factory: McpClientFactory | None = None,
 ) -> DaprToolActivity:
     """Create a Dapr activity wrapper for a Strands tool.
 
@@ -104,16 +120,19 @@ def create_tool_activity(
         tool: The Strands AgentTool to wrap
         activity_prefix: Prefix for the activity name
         retry_policy: Optional Dapr retry policy
+        mcp_client_factory: Builds a per-activity, session-bound ``MCPClient``
 
     Returns:
         A DaprToolActivity instance
     """
+    require_identity_extra(mcp_client_factory)
     activity_name = f"{activity_prefix}{tool.tool_name}"
 
     return DaprToolActivity(
         tool=tool,
         activity_name=activity_name,
         retry_policy=retry_policy,
+        mcp_client_factory=mcp_client_factory,
     )
 
 
@@ -122,6 +141,7 @@ def register_tool_activities(
     tools: list[AgentTool],
     activity_prefix: str = "strands_tool_",
     retry_policy: Any | None = None,
+    mcp_client_factory: McpClientFactory | None = None,
 ) -> list[DaprToolActivity]:
     """Register multiple Strands tools as Dapr workflow activities.
 
@@ -156,6 +176,7 @@ def register_tool_activities(
         tools: List of Strands tools to register
         activity_prefix: Prefix for activity names
         retry_policy: Optional default retry policy for all activities
+        mcp_client_factory: Builds a per-activity, session-bound ``MCPClient``
 
     Returns:
         List of registered DaprToolActivity instances
@@ -180,6 +201,7 @@ def register_tool_activities(
             tool=agent_tool,
             activity_prefix=activity_prefix,
             retry_policy=retry_policy,
+            mcp_client_factory=mcp_client_factory,
         )
 
         # Register with Dapr
@@ -227,15 +249,19 @@ class ToolActivityRegistry:
         self,
         activity_prefix: str = "strands_tool_",
         default_retry_policy: Any | None = None,
+        mcp_client_factory: McpClientFactory | None = None,
     ) -> None:
         """Initialize the registry.
 
         Args:
             activity_prefix: Prefix for activity names
             default_retry_policy: Default retry policy for activities
+            mcp_client_factory: Builds a per-activity, session-bound ``MCPClient``
         """
+        require_identity_extra(mcp_client_factory)
         self.activity_prefix = activity_prefix
         self.default_retry_policy = default_retry_policy
+        self.mcp_client_factory = mcp_client_factory
         self._activities: dict[str, DaprToolActivity] = {}
 
     def add(
@@ -256,6 +282,7 @@ class ToolActivityRegistry:
             tool=tool,
             activity_prefix=self.activity_prefix,
             retry_policy=retry_policy or self.default_retry_policy,
+            mcp_client_factory=self.mcp_client_factory,
         )
 
         self._activities[activity.tool_name] = activity

@@ -11,7 +11,7 @@ Two ways to get started with Diagrid Catalyst — pick whichever fits your goal.
 
 ## Managed quickstart templates
 
-Bootstrap a complete project (Catalyst project, AppID, local kind cluster, Helm chart, framework template) in one command. Cloned from [`diagridio/catalyst-quickstarts`](https://github.com/diagridio/catalyst-quickstarts).
+Bootstrap a complete project (Catalyst project, AppID, local kind cluster, Helm chart, framework template) in one command. Cloned from [`diagrid-labs/diagrid-quickstarts`](https://github.com/diagrid-labs/diagrid-quickstarts).
 
 ```bash
 diagridpy init my-project --framework <framework>
@@ -51,6 +51,7 @@ Clone this repo and run any of these directly. Each subdirectory has its own REA
 | Smolagents | [`smolagents/`](smolagents/) — [README](smolagents/README.md) | Simple agent, crash recovery, retry |
 | HolmesGPT | [`holmesgpt/`](holmesgpt/) | CLI runner, SSE server, schedule + park + resume phases, ask test |
 | Verified identity | [`identity/`](identity/) — [README](identity/README.md) | Inbound token verification, typed caller, outbound identity propagation |
+| dapr-agents identity | [`durable_agent_identity/`](durable_agent_identity/) — [README](durable_agent_identity/README.md) | A `DurableAgent` run started as the user, with MCP tool calls made as that user |
 
 ## Shared prerequisites
 

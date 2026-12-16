@@ -11,6 +11,8 @@ from strands import tool
 from diagrid.agent.strands.activities import create_tool_activity
 from diagrid.agent.strands.tool_result import tool_result_from_event
 
+from ._session_helpers import ActivityCtx
+
 
 @tool
 def add(a: int, b: int) -> int:
@@ -97,7 +99,7 @@ def test_tool_activity_returns_the_tool_output() -> None:
 
     result = asyncio.run(
         activity.execute(
-            None,
+            ActivityCtx(None),
             {
                 "tool_use": {
                     "name": "add",
