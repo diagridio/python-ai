@@ -32,6 +32,10 @@ from dapr.ext.workflow import TaskFailedError
 # not re-export it from dapr.ext.workflow; move to the public name once it does.
 from dapr.ext.workflow._durabletask.task import NonRetryableError
 
+from diagrid.agent.strands.tool_result import (
+    is_tool_result_event,
+    tool_result_from_event,
+)
 from diagrid.identity.errors import WorkflowSessionError
 from diagrid.identity.workflow import (
     SESSION_PROPAGATION,
@@ -137,10 +141,9 @@ def _session_error_in(error: BaseException) -> Optional[WorkflowSessionError]:
 
 def _succeeded(events: list[Any]) -> bool:
     """Whether the last event is a tool result that did not fail."""
-    if not events or not isinstance(events[-1], dict):
+    if not events or not is_tool_result_event(events[-1]):
         return False
-    result = events[-1].get("tool_result") or events[-1].get("toolResult")
-    return isinstance(result, dict) and result.get("status") != "error"
+    return tool_result_from_event(events[-1], None).get("status") != "error"
 
 
 async def _collect(stream: Any) -> list[Any]:

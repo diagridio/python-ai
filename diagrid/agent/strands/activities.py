@@ -18,7 +18,10 @@ from diagrid.agent.strands.session import (
     require_identity_extra,
     run_tool,
 )
-from diagrid.agent.strands.tool_result import tool_result_from_event
+from diagrid.agent.strands.tool_result import (
+    is_tool_result_event,
+    tool_result_from_event,
+)
 from diagrid.identity.workflow import workflow_session
 
 logger = logging.getLogger(__name__)
@@ -81,9 +84,7 @@ class DaprToolActivity:
         for event in events:
             # Collect results from the tool stream
             if isinstance(event, dict):
-                if isinstance(event.get("tool_result"), dict) or isinstance(
-                    event.get("toolResult"), dict
-                ):
+                if is_tool_result_event(event):
                     tool_result = tool_result_from_event(event, None)
                     return {
                         "status": tool_result.get("status", "success"),

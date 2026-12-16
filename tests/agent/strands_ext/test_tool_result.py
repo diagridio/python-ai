@@ -6,10 +6,15 @@
 import asyncio
 from typing import Any
 
+import pytest
+
 from strands import tool
 
 from diagrid.agent.strands.activities import create_tool_activity
-from diagrid.agent.strands.tool_result import tool_result_from_event
+from diagrid.agent.strands.tool_result import (
+    is_tool_result_event,
+    tool_result_from_event,
+)
 
 from ._session_helpers import ActivityCtx
 
@@ -77,6 +82,26 @@ def test_bare_tool_result_shape() -> None:
     assert tool_result_from_event(event, "t1") == event
 
 
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "tool_result", "tool_result": {"status": "success", "content": []}},
+        {"toolResult": {"status": "success", "content": []}},
+        {"status": "error", "content": []},
+    ],
+)
+def test_is_tool_result_event_accepts_every_shape(event: Any) -> None:
+    assert is_tool_result_event(event)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [42, "done", None, {"text": "partial"}, {"tool_result": "not a dict"}],
+)
+def test_is_tool_result_event_rejects_other_values(event: Any) -> None:
+    assert not is_tool_result_event(event)
+
+
 def test_raw_output_becomes_text() -> None:
     assert tool_result_from_event(42, "t1") == {
         "toolUseId": "t1",
@@ -111,3 +136,22 @@ def test_tool_activity_returns_the_tool_output() -> None:
     )
 
     assert result == {"status": "success", "content": [{"text": "3"}]}
+
+
+class _BareResultTool:
+    """A tool whose stream ends with a bare tool result, as older Strands did."""
+
+    tool_name = "bare"
+
+    async def stream(self, tool_use: Any, invocation_state: Any) -> Any:
+        yield {"toolUseId": "tooluse_1", "status": "error", "content": [{"text": "x"}]}
+
+
+def test_tool_activity_reads_a_bare_tool_result() -> None:
+    activity = create_tool_activity(_BareResultTool())  # type: ignore[arg-type]
+
+    result = asyncio.run(
+        activity.execute(ActivityCtx(None), {"tool_use": {"toolUseId": "tooluse_1"}})
+    )
+
+    assert result == {"status": "error", "content": [{"text": "x"}]}

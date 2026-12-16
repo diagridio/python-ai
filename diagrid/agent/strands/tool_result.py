@@ -3,15 +3,36 @@
 
 """Turn the last event of a Strands tool stream into a tool result."""
 
-from typing import Any
+from typing import Any, Optional
+
+
+def _wrapped_result(event: Any) -> Optional[dict[str, Any]]:
+    """Return the tool result an event wraps, or ``None`` if it wraps none.
+
+    Strands has ended a tool stream with different shapes over its releases: a
+    ``ToolResultEvent``, which is a dict ``{"type": "tool_result", "tool_result": ...}``,
+    a dict with a ``toolResult`` key, or a bare tool result with a ``status`` key.
+    """
+    if not isinstance(event, dict):
+        return None
+    for key in ("tool_result", "toolResult"):
+        if isinstance(event.get(key), dict):
+            return event[key]
+    if "status" in event:
+        return event
+    return None
+
+
+def is_tool_result_event(event: Any) -> bool:
+    """Return whether *event* is one of the tool result shapes Strands yields."""
+    return _wrapped_result(event) is not None
 
 
 def tool_result_from_event(event: Any, tool_use_id: str | None) -> dict[str, Any]:
     """Return the tool result that the last event of ``AgentTool.stream`` carries.
 
-    Strands has ended a tool stream with different shapes over its releases: a
-    ``ToolResultEvent``, which is a dict ``{"type": "tool_result", "tool_result": ...}``,
-    a dict with a ``toolResult`` key, or a bare tool result with a ``status`` key.
+    An event that :func:`is_tool_result_event` accepts gives a copy of the
+    result it carries.
     Any other value is the tool's raw output and becomes the text of a
     successful result.
 
@@ -22,13 +43,9 @@ def tool_result_from_event(event: Any, tool_use_id: str | None) -> dict[str, Any
     Returns:
         A tool result with ``toolUseId``, ``status`` and ``content``.
     """
-    if isinstance(event, dict):
-        if isinstance(event.get("tool_result"), dict):
-            return dict(event["tool_result"])
-        if isinstance(event.get("toolResult"), dict):
-            return dict(event["toolResult"])
-        if "status" in event:
-            return dict(event)
+    result = _wrapped_result(event)
+    if result is not None:
+        return dict(result)
     return {
         "toolUseId": tool_use_id,
         "status": "success",
