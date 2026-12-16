@@ -96,7 +96,14 @@ def test_is_tool_result_event_accepts_every_shape(event: Any) -> None:
 
 @pytest.mark.parametrize(
     "event",
-    [42, "done", None, {"text": "partial"}, {"tool_result": "not a dict"}],
+    [
+        42,
+        "done",
+        None,
+        {"text": "partial"},
+        {"tool_result": "not a dict"},
+        {"status": "ok", "items": [1, 2]},
+    ],
 )
 def test_is_tool_result_event_rejects_other_values(event: Any) -> None:
     assert not is_tool_result_event(event)
@@ -122,6 +129,16 @@ def test_raw_output_becomes_text() -> None:
         "toolUseId": "t1",
         "status": "success",
         "content": [{"text": "42"}],
+    }
+
+
+def test_output_with_another_status_becomes_text() -> None:
+    output = {"status": "ok", "items": [1, 2]}
+
+    assert tool_result_from_event(output, "t1") == {
+        "toolUseId": "t1",
+        "status": "success",
+        "content": [{"text": str(output)}],
     }
 
 
@@ -154,7 +171,7 @@ def test_tool_activity_returns_the_tool_output() -> None:
 
 
 class _BareResultTool:
-    """A tool whose stream ends with a bare tool result, as older Strands did."""
+    """A custom tool whose stream ends with a bare tool result."""
 
     tool_name = "bare"
 
@@ -170,6 +187,33 @@ def test_tool_activity_reads_a_bare_tool_result() -> None:
     )
 
     assert result == {"status": "error", "content": [{"text": "x"}]}
+
+
+class _ProgressThenResultTool:
+    """A custom tool that streams a status-bearing progress event before its result."""
+
+    tool_name = "progress"
+
+    async def stream(self, tool_use: Any, invocation_state: Any) -> Any:
+        yield {"status": "error", "content": [{"text": "retrying"}]}
+        yield {
+            "type": "tool_result",
+            "tool_result": {
+                "toolUseId": "tooluse_1",
+                "status": "success",
+                "content": [{"text": "done"}],
+            },
+        }
+
+
+def test_tool_activity_reads_the_last_event_not_a_progress_event() -> None:
+    activity = create_tool_activity(_ProgressThenResultTool())  # type: ignore[arg-type]
+
+    result = asyncio.run(
+        activity.execute(ActivityCtx(None), {"tool_use": {"toolUseId": "tooluse_1"}})
+    )
+
+    assert result == {"status": "success", "content": [{"text": "done"}]}
 
 
 @tool

@@ -5,20 +5,26 @@
 
 from typing import Any, Optional
 
+# The statuses a Strands ``ToolResult`` can carry. A bare dict counts as a tool
+# result only with one of these, so a tool's own output that happens to have a
+# ``status`` key is not mistaken for one.
+TOOL_RESULT_STATUSES = frozenset({"success", "error"})
+
 
 def _wrapped_result(event: Any) -> Optional[dict[str, Any]]:
     """Return the tool result an event wraps, or ``None`` if it wraps none.
 
     Strands has ended a tool stream with different shapes over its releases: a
     ``ToolResultEvent``, which is a dict ``{"type": "tool_result", "tool_result": ...}``,
-    a dict with a ``toolResult`` key, or a bare tool result with a ``status`` key.
+    a dict with a ``toolResult`` key, or a bare tool result whose ``status`` is
+    one of :data:`TOOL_RESULT_STATUSES`.
     """
     if not isinstance(event, dict):
         return None
     for key in ("tool_result", "toolResult"):
         if isinstance(event.get(key), dict):
             return event[key]
-    if "status" in event:
+    if event.get("status") in TOOL_RESULT_STATUSES:
         return event
     return None
 

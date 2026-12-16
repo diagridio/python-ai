@@ -74,36 +74,34 @@ class DaprToolActivity:
         )
 
         # Execute the tool - let exceptions propagate for Dapr retry
-        result_content: list[dict[str, Any]] = []
-        event: Any = None
-
         with workflow_session(ctx) as session:
             events = await run_tool(
                 self.tool, tool_use, session, self.mcp_client_factory
             )
+        last = events[-1] if events else None
+        if is_tool_result_event(last):
+            tool_result = tool_result_from_event(last, None)
+            return {
+                "status": tool_result.get("status", "success"),
+                "content": tool_result.get("content", []),
+            }
+
+        # No tool result at the end: collect text from the tool stream
+        result_content: list[dict[str, Any]] = []
         for event in events:
-            # Collect results from the tool stream
             if isinstance(event, dict):
-                if is_tool_result_event(event):
-                    tool_result = tool_result_from_event(event, None)
-                    return {
-                        "status": tool_result.get("status", "success"),
-                        "content": tool_result.get("content", []),
-                    }
-                elif "text" in event:
+                if "text" in event:
                     result_content.append({"text": event["text"]})
                 elif "result" in event:
                     result_content.append({"text": str(event["result"])})
 
-        # If we got content from streaming, return it
         if result_content:
             return {"status": "success", "content": result_content}
 
-        # Handle final event
-        if event is not None:
+        if last is not None:
             return {
                 "status": "success",
-                "content": [{"text": str(event)}],
+                "content": [{"text": str(last)}],
             }
 
         return {"status": "success", "content": [{"text": "Tool completed"}]}
