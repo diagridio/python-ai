@@ -23,6 +23,7 @@ from .session import (
     run_tool,
     session_error_result,
 )
+from .tool_result import tool_result_from_event
 from .tool_specs import find_tool, model_tool_specs
 from .workflow import WorkflowOutput
 
@@ -272,19 +273,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                     )
                 result = events[-1] if events else None
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
-
-                return tool_result
+                return tool_result_from_event(result, tool_use_id)
 
             except NonRetryableError:
                 raise
