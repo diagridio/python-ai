@@ -215,3 +215,18 @@ USER_TOKEN=<the user's access token> diagrid dev run --id identity-custom \
 The token must come from the identity provider the project federates, not a
 Microsoft Graph token. Leave `USER_TOKEN` unset to start the run with no user: against
 an MCP server that requires a user, the MCP call is then refused.
+
+The second activity calls the app named by `$DOWNSTREAM_APP_ID` (default
+`identity-downstream`), so run that app too: `identity_service.py` started as
+`identity-downstream`, as in [Run it](#run-it) above. To run without it, set
+`SKIP_DOWNSTREAM=1`, and the run makes the MCP call only:
+
+```bash
+SKIP_DOWNSTREAM=1 USER_TOKEN=<the user's access token> \
+  diagrid dev run --id identity-custom -- python3 custom_framework.py
+```
+
+The script prints one line naming the run, its status, and its output or the
+reason it failed: `run <id> COMPLETED: {"mcp": "…"}`, or
+`run <id> FAILED: <error type>: <reason>`, and exits non-zero unless the run
+completed. `diagrid workflow get <id>` shows the run's full history.
