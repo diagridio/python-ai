@@ -101,7 +101,8 @@ def test_is_tool_result_event_accepts_every_shape(event: Any) -> None:
         "done",
         None,
         {"text": "partial"},
-        {"tool_result": "not a dict"},
+        {"type": "tool_result", "tool_result": "not a dict"},
+        {"tool_result": {"status": "success", "content": []}},
         {"status": "ok", "items": [1, 2]},
     ],
 )
@@ -112,7 +113,7 @@ def test_is_tool_result_event_rejects_other_values(event: Any) -> None:
 def test_missing_tool_use_id_is_filled_in_without_mutating_the_event() -> None:
     inner = {"status": "success", "content": []}
 
-    result = tool_result_from_event({"tool_result": inner}, "t1")
+    result = tool_result_from_event({"type": "tool_result", "tool_result": inner}, "t1")
 
     assert result == {"toolUseId": "t1", "status": "success", "content": []}
     assert "toolUseId" not in inner
@@ -145,7 +146,7 @@ def test_output_with_another_status_becomes_text() -> None:
 def test_returns_a_copy() -> None:
     inner = {"toolUseId": "t1", "status": "success", "content": []}
 
-    result = tool_result_from_event({"tool_result": inner}, "t1")
+    result = tool_result_from_event({"type": "tool_result", "tool_result": inner}, "t1")
     result["status"] = "error"
 
     assert inner["status"] == "success"

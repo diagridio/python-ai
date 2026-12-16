@@ -17,13 +17,18 @@ def _wrapped_result(event: Any) -> Optional[dict[str, Any]]:
     Strands has ended a tool stream with different shapes over its releases: a
     ``ToolResultEvent``, which is a dict ``{"type": "tool_result", "tool_result": ...}``,
     a dict with a ``toolResult`` key, or a bare tool result whose ``status`` is
-    one of :data:`TOOL_RESULT_STATUSES`.
+    one of :data:`TOOL_RESULT_STATUSES`. A ``tool_result`` key counts only with
+    ``type`` set to ``"tool_result"``, so a tool's raw output that happens to have
+    that key is not mistaken for one.
     """
     if not isinstance(event, dict):
         return None
-    for key in ("tool_result", "toolResult"):
-        if isinstance(event.get(key), dict):
-            return event[key]
+    if event.get("type") == "tool_result" and isinstance(
+        event.get("tool_result"), dict
+    ):
+        return event["tool_result"]
+    if isinstance(event.get("toolResult"), dict):
+        return event["toolResult"]
     if event.get("status") in TOOL_RESULT_STATUSES:
         return event
     return None
