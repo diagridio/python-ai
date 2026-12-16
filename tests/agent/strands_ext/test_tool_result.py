@@ -170,3 +170,25 @@ def test_tool_activity_reads_a_bare_tool_result() -> None:
     )
 
     assert result == {"status": "error", "content": [{"text": "x"}]}
+
+
+@tool
+def explode() -> str:
+    """Always fail."""
+    raise ValueError("the fuse was lit")
+
+
+def test_tool_activity_reports_a_raising_tool_as_an_error() -> None:
+    activity = create_tool_activity(explode)
+
+    result = asyncio.run(
+        activity.execute(
+            ActivityCtx(None),
+            {"tool_use": {"name": "explode", "toolUseId": "tooluse_1", "input": {}}},
+        )
+    )
+
+    assert result["status"] == "error"
+    assert any(
+        "the fuse was lit" in block.get("text", "") for block in result["content"]
+    )
