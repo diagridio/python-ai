@@ -214,7 +214,7 @@ def _import_unshadowed(package_name: str, symbol: str) -> object:
     """Import a symbol from an installed package, bypassing test shadow paths.
 
     pytest adds ``tests/agent/`` to ``sys.path`` during collection, causing
-    packages like ``crewai`` or ``pydantic_ai`` to resolve to the local test
+    packages like ``crewai`` or ``langgraph`` to resolve to the local test
     stubs (``tests/agent/<pkg>/__init__.py``) instead of the installed one.
 
     This helper temporarily removes non-site-packages shadow paths that
@@ -240,11 +240,6 @@ def _import_unshadowed(package_name: str, symbol: str) -> object:
         return getattr(mod, symbol)
     finally:
         sys.path.extend(shadow_paths)
-
-
-def import_pydantic_ai_agent() -> type:
-    """Import ``Agent`` from the installed ``pydantic_ai`` package."""
-    return _import_unshadowed("pydantic_ai", "Agent")  # type: ignore[return-value]
 
 
 def import_crewai() -> tuple[type, type, object]:
@@ -314,7 +309,7 @@ def clear_dapr_registration() -> None:
 def clear_agent_registration(framework_workflow_module: str) -> None:
     """Clear Dapr registration state on an agent framework's workflow functions.
 
-    Agent frameworks (CrewAI, PydanticAI, OpenAI Agents, ADK) each define
+    Agent frameworks (CrewAI, OpenAI Agents, ADK) each define
     module-level ``agent_workflow``, ``call_llm_activity``, and
     ``execute_tool_activity`` functions that accumulate Dapr registration
     attributes. This helper clears them so the next test can re-register.
