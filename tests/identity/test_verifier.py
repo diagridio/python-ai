@@ -1072,3 +1072,22 @@ class TestAlgorithmMatchesKey:
         with pytest.raises(TokenVerificationError) as exc_info:
             self._verify(token)
         assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN
+
+    def test_signing_key_without_parsed_jwk_is_invalid_token(self):
+        """A PyJWT that drops ``PyJWK._jwk_data`` refuses the token, not crashes."""
+        token = pyjwt.encode(
+            self._claims(), self._RSA, algorithm="RS256", headers={"kid": "rsa"}
+        )
+        real_get = PyJWKClient.get_signing_key_from_jwt
+
+        def without_jwk_data(client, raw_token):
+            signing_key = real_get(client, raw_token)
+            del signing_key._jwk_data
+            return signing_key
+
+        with (
+            patch.object(PyJWKClient, "get_signing_key_from_jwt", without_jwk_data),
+            pytest.raises(TokenVerificationError) as exc_info,
+        ):
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN

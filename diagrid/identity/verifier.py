@@ -199,8 +199,12 @@ def _allowed_algorithms(signing_key: PyJWK) -> FrozenSet[str]:
     PyJWK has already checked that the key material matches ``kty`` and
     ``crv``.
     """
-    # PyJWK exposes ``kty`` but not ``crv`` or ``alg``; the parsed JWK is here.
-    jwk_data: Dict[str, Any] = signing_key._jwk_data
+    # PyJWK exposes ``kty`` but not ``crv`` or ``alg``; the parsed JWK is in a
+    # private attribute.  Read it defensively so a PyJWT change refuses the
+    # token instead of raising AttributeError out of verify().
+    jwk_data: Optional[Dict[str, Any]] = getattr(signing_key, "_jwk_data", None)
+    if not isinstance(jwk_data, dict):
+        return frozenset()
     kty = signing_key.key_type
     crv = jwk_data.get("crv")
     allowed = _ALGORITHMS_BY_KEY_TYPE.get((str(kty), crv), frozenset())
