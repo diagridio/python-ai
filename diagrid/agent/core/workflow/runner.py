@@ -783,7 +783,9 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
         """Start an HTTP server exposing /agent/run endpoints.
 
         Creates a FastAPI app, calls ``_setup_telemetry()``, starts the
-        runtime, and registers POST/GET ``/agent/run`` endpoints.
+        runtime, and registers POST/GET ``/agent/run`` endpoints plus
+        ``GET /`` and ``GET /healthz`` health routes that return 200 once
+        startup has finished and 503 after the runner shuts down.
 
         A runner that supports it (the LangGraph runner does) answers
         ``POST /agent/run`` with ``"stream": true`` (the JSON boolean, nothing
@@ -891,6 +893,18 @@ class BaseWorkflowRunner(SignalMixin, AgentRegistryMixin, ABC):
             if publish:
                 await asyncio.to_thread(publish, result)
             return result
+
+        # Health routes: platforms probe the app (Catalyst uses ``GET /``)
+        # and route no invocations to it until these answer 200. Uvicorn only
+        # serves requests once the lifespan, which starts the runtime, is up;
+        # after shutdown() the runner is no longer running and they answer 503.
+        # They stay on the root app, outside the oauth middleware.
+        @app.get("/")
+        @app.get("/healthz")
+        async def health() -> dict:  # type: ignore[type-arg]
+            if not runner_ref.is_running:
+                raise HTTPException(status_code=503, detail="not ready")
+            return {"status": "ok"}
 
         # Only a run that is published needs to outlive its client.
         on_result = publish

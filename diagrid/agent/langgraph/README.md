@@ -138,6 +138,21 @@ async def main():
 asyncio.run(main())
 ```
 
+## Serving over HTTP
+
+`runner.serve(port=5001)` starts the workflow runtime and a FastAPI app with
+these routes:
+
+| Route | Purpose |
+|---|---|
+| `POST /agent/run` | Run the graph and return its result (as server-sent events with `"stream": true`, see [Over HTTP](#over-http)) |
+| `GET /agent/run/{workflow_id}` | Status of a run |
+| `GET /agent/run/{workflow_id}/stream` | Reconnect to a run's stream (see [Reconnecting](#reconnecting)) |
+| `POST /agent/run/{workflow_id}/resume` | Resume a run paused by `interrupt()`, when `serve(enable_resume_route=True)` (see [Interrupts](#interrupts)) |
+| `GET /`, `GET /healthz` | Health checks: return `200 {"status": "ok"}` once startup has finished, and `503` after the runner shuts down |
+
+Point your platform's health probe at `GET /` or `GET /healthz`.
+
 ## Streaming
 
 ```python
