@@ -68,13 +68,14 @@ normalises the underscores, so `diagrid[openai-agents]` and
   `--all-packages` (the example members drag in conflicting extras):
   `uv sync --extra holmesgpt --group test`.
 - Every pin and every entry in `override-dependencies` carries a comment saying
-  which resolution failure it exists for — `numpy<2.5`, `crewai<1.15.4`,
-  `mcp==1.26.0`. Read the comment
-  before "tidying" one; these are not style choices.
-- **`dapr-agents` is a git dependency tracking `main`**, marked TEMPORARY in
-  `[tool.uv.sources]`. It is unpinned, so `uv lock --upgrade` moves it to
-  whatever `main` was that day. `deps-check.yaml` runs `uv lock --check` on every
-  PR, so an out-of-date lock fails CI.
+  which resolution failure it exists for (`numpy`, `crewai`, `mcp`, among
+  others). Read the comment before "tidying" one; these are not style choices.
+  OpenTelemetry has no pin: `tests/test_otel_lock.py` fails when `uv.lock`
+  mixes OTel releases.
+- **`dapr-agents` comes from PyPI** (`dapr-agents>=1.2.0`). The same team
+  releases it, so `exclude-newer-package` exempts it from the one-day cooldown.
+  `deps-check.yaml` runs `uv lock --check` on every PR, so an out-of-date lock
+  fails CI.
 - `[tool.uv] exclude-newer = "1 days"` — a fresh resolution ignores anything
   published in the last day. Invisible when installing from the lock; surprising
   when `uv lock --upgrade` skips a release you just watched land.
