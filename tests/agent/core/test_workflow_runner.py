@@ -4,11 +4,34 @@
 """Tests for BaseWorkflowRunner."""
 
 import asyncio
+import inspect
 from typing import Any, AsyncIterator
 from unittest import TestCase, mock
 
 from diagrid.agent.core.workflow.naming import build_workflow_name
 from diagrid.agent.core.workflow.runner import BaseWorkflowRunner
+from diagrid.identity.start import UserTokenStartInterceptor
+
+
+def assert_client_built(
+    mock_client_cls: mock.MagicMock, *, require_user: bool = False
+) -> None:
+    """The runner built one workflow client carrying the start interceptor."""
+    mock_client_cls.assert_called_once()
+    kwargs = mock_client_cls.call_args.kwargs
+    assert kwargs["host"] is None and kwargs["port"] is None
+    [interceptor] = kwargs["interceptors"]
+    assert isinstance(interceptor, UserTokenStartInterceptor)
+    assert interceptor._require_user is require_user
+
+
+# DaprWorkflowClient as released before it took ``interceptors=``.
+_OLD_CLIENT_SIGNATURE = inspect.Signature(
+    [
+        inspect.Parameter("host", inspect.Parameter.KEYWORD_ONLY, default=None),
+        inspect.Parameter("port", inspect.Parameter.KEYWORD_ONLY, default=None),
+    ]
+)
 
 
 class ConcreteRunner(BaseWorkflowRunner):
@@ -45,8 +68,53 @@ class TestBaseWorkflowRunnerLifecycle(TestCase):
         runner.start()
 
         mock_runtime_cls.return_value.start.assert_called_once()
-        mock_client_cls.assert_called_once_with(host=None, port=None)
+        assert_client_built(mock_client_cls)
         self.assertTrue(runner.is_running)
+
+    def test_require_user_reaches_the_interceptor(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        ConcreteRunner(require_user=True).start()
+
+        assert_client_built(mock_client_cls, require_user=True)
+
+    def test_require_user_setter_before_start(self, mock_runtime_cls, mock_client_cls):
+        runner = ConcreteRunner()
+        runner.require_user = True
+        runner.start()
+
+        self.assertTrue(runner.require_user)
+        assert_client_built(mock_client_cls, require_user=True)
+
+    def test_dapr_without_interceptors_starts_without_require_user(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_client_cls.__signature__ = _OLD_CLIENT_SIGNATURE
+        runner = ConcreteRunner()
+        runner.start()
+
+        self.assertTrue(runner.is_running)
+        self.assertNotIn("interceptors", mock_client_cls.call_args.kwargs)
+
+    def test_dapr_without_interceptors_refuses_require_user(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_client_cls.__signature__ = _OLD_CLIENT_SIGNATURE
+        runner = ConcreteRunner(require_user=True)
+
+        with self.assertRaisesRegex(RuntimeError, "interceptors"):
+            runner.start()
+        mock_runtime_cls.return_value.start.assert_not_called()
+        self.assertFalse(runner.is_running)
+
+    def test_require_user_setter_after_start_is_refused(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        runner = ConcreteRunner()
+        runner.start()
+
+        with self.assertRaises(RuntimeError):
+            runner.require_user = True
 
     def test_start_idempotent(self, mock_runtime_cls, mock_client_cls):
         runner = ConcreteRunner()
@@ -337,6 +405,54 @@ class TestBaseWorkflowRunnerUsageReporting(TestCase):
         report.assert_called_once_with(
             "diagrid", kind="agent", framework="test", framework_version=None
         )
+
+
+@mock.patch("diagrid.agent.core.workflow.runner.DaprWorkflowClient")
+@mock.patch("diagrid.agent.core.workflow.runner.WorkflowRuntime")
+class TestAgentWorkerEnv(TestCase):
+    """``AGENT_WORKER`` decides whether the process starts the workflow runtime."""
+
+    def test_is_worker_by_value(self, mock_runtime_cls, mock_client_cls):
+        cases = {
+            "false": False,
+            "0": False,
+            " False ": False,
+            "FALSE": False,
+            "true": True,
+            "1": True,
+            "": True,
+            "no": True,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                with mock.patch.dict("os.environ", {"AGENT_WORKER": value}):
+                    self.assertIs(ConcreteRunner().is_worker, expected)
+
+    def test_is_worker_when_unset(self, mock_runtime_cls, mock_client_cls):
+        with mock.patch.dict("os.environ", clear=True):
+            self.assertTrue(ConcreteRunner().is_worker)
+
+    def test_not_worker_starts_only_the_client(self, mock_runtime_cls, mock_client_cls):
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": "false"}):
+            runner = ConcreteRunner()
+        runner.start()
+
+        mock_runtime_cls.return_value.start.assert_not_called()
+        assert_client_built(mock_client_cls)
+        self.assertTrue(runner.is_running)
+
+    def test_not_worker_shutdown_skips_the_runtime(
+        self, mock_runtime_cls, mock_client_cls
+    ):
+        mock_store = mock.MagicMock()
+        with mock.patch.dict("os.environ", {"AGENT_WORKER": "0"}):
+            runner = ConcreteRunner(state_store=mock_store)
+        runner.start()
+        runner.shutdown()
+
+        mock_runtime_cls.return_value.shutdown.assert_not_called()
+        mock_store.close.assert_called_once()
+        self.assertFalse(runner.is_running)
 
 
 class TestFrameworkVersion(TestCase):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diagrid"
-version = "0.5.4"
+version = "0.7.0"
 description = "Durable execution for AI agents: LangGraph, CrewAI, Pydantic AI, OpenAI Agents SDK, Google ADK, Strands and more, on Dapr Workflow"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
@@ -43,8 +43,14 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "dapr[workflow]>=1.19.0",
+    "dapr[workflow]>=1.19.1",
     "diagrid-cli>=0.1.0",
+    # dapr only asks for grpcio>=1.81.1. 1.83.0 is the first release whose TLS
+    # offers the post-quantum hybrid key exchange (X25519MLKEM768); earlier
+    # releases offer classical key exchange only, so Dapr gRPC traffic over
+    # TLS (to Catalyst, for example) could be recorded now and decrypted later.
+    # Drop once the dapr floor requires it.
+    "grpcio>=1.83.0",
 ]
 
 [project.urls]
@@ -59,14 +65,15 @@ diagridpy = "diagrid.cli.main:cli"
 
 [project.optional-dependencies]
 agent-core = [
-    # 1.1.1 or later: with 1.1.0, observability headers come back as None
-    # when OTEL_EXPORTER_OTLP_HEADERS is unset, and agent startup crashes.
+    # 1.2.0 or later: the first release with DurableAgent(tool_call_headers=...),
+    # which diagrid.identity.durable_agent hands the run's session to.  (1.1.0
+    # also crashed agent startup when OTEL_EXPORTER_OTLP_HEADERS was unset.)
     # Releases 1.0.2–1.0.5 also capped `opentelemetry-semantic-conventions<0.61`
     # (directly, and via `mistralai>=2.2.0`), which held the whole OTel stack
     # on the 1.39.x line; 1.1.1 includes dapr/dapr-agents#780
     # (`mistralai>=2.9.2`), which lifts that cap.
-    "dapr-agents>=1.1.1",
-    "dapr[langgraph,strands]>=1.19.0",
+    "dapr-agents>=1.2.0",
+    "dapr[langgraph,strands]>=1.19.1",
     "fastapi>=0.129.0",
     "uvicorn>=0.41.0",
     "pydantic>=2.12.5,<2.14",
@@ -75,6 +82,9 @@ agent-core = [
 langgraph = [
     "langgraph>=1.2.14",
     "langchain-core>=1.3.2",
+    # Loads an MCP server's tools as LangChain tools, for
+    # ``diagrid.agent.langgraph.mcp``.
+    "langchain-mcp-adapters>=0.3.2",
     "diagrid[agent-core]",
 ]
 crewai = [
@@ -82,7 +92,9 @@ crewai = [
     # override (see [tool.uv]). Keep this bound in step with that override.
     "crewai>=1.15.39,<1.16",
     "litellm>=1.0.0,!=1.82.7,!=1.82.8",
-    "diagrid[agent-core]",
+    # ``Agent.mcps`` calls each MCP server as the run's user through
+    # ``diagrid.identity``, so ``diagrid[crewai]`` alone is enough for it.
+    "diagrid[agent-core,identity]",
 ]
 adk = [
     "google-adk>=1.32.0,<3",
@@ -104,13 +116,21 @@ claude_agents = [
     "diagrid[agent-core]",
 ]
 pydantic_ai = [
-    # Use pydantic-ai-slim with selected extras instead of the `pydantic-ai`
-    # meta-package, which pulls in `pydantic-ai-slim[mistral,logfire,...]`
-    # — `mistral` brings mistralai 2.x (releases before 2.9.2 cap OTel
-    # semconv) and `logfire` brings opentelemetry-sdk; together those have
-    # been unsatisfiable with each other's OTel constraints.
-    "pydantic-ai-slim[openai]>=1.89.1",
-    "diagrid[agent-core]",
+    # 2.79 or later: `DaprWorkflowDurability` is built on Pydantic AI's public
+    # durable execution API (`pydantic_ai.durable_exec`), and from 2.79 that API
+    # prepares function tool arguments for engines like it, so a secret crosses
+    # into an activity with its value instead of its '**********' mask. Below 3:
+    # a major release can change that API.
+    #
+    # No provider extra: the agent's model is the user's choice, and every
+    # Pydantic AI release with that API pins its `openai` extra to openai 3,
+    # which this lock can't hold while crewai caps openai below 3.
+    #
+    # No `diagrid[agent-core]` either: the capability needs only
+    # `dapr[workflow]`, a base dependency. `DaprWorkflowAgentRunner`, which adds
+    # Catalyst's platform features, needs agent-core, and with it about a
+    # hundred packages the capability doesn't use.
+    "pydantic-ai-slim>=2.79.0,<3",
 ]
 deepagents = [
     "deepagents>=0.5.6",
@@ -124,6 +144,16 @@ langchain = [
 ]
 smolagents = [
     "smolagents>=1.26.0",
+    "diagrid[agent-core]",
+]
+# Runtime deps of ``diagrid.agent.awsbedrock``, which serves the runner of any
+# framework extra on Amazon Bedrock AgentCore Runtime. boto3 reads the secret
+# named by AGENT_SECRET_ARN. botocore[crt] is required by the credential
+# provider for profiles created with ``aws login``. Install it beside the
+# agent's framework extra.
+awsbedrock = [
+    "boto3>=1.43.0",
+    "botocore[crt]",
     "diagrid[agent-core]",
 ]
 # Runtime deps of ``diagrid.identity``, kept out of the base dependency list
@@ -140,6 +170,9 @@ identity = [
     "pyjwt[crypto]>=2.13",
     "httpx2>=2.12",
     "starlette>=1.3",
+    # ``start.py``'s workflow client interceptor.  dapr already requires it;
+    # declared because the identity package imports it directly.
+    "grpcio>=1.81.1",
 ]
 # NOTE: holmesgpt is intentionally NOT in the ``all`` meta-extra below.
 # HolmesGPT pins many of its transitive deps tightly (fastapi <0.122,
@@ -152,7 +185,7 @@ holmesgpt = [
     "diagrid[agent-core,identity]",
 ]
 all = [
-    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,identity]",
+    "diagrid[langgraph,crewai,adk,strands,openai_agents,pydantic_ai,deepagents,claude_agents,langchain,smolagents,awsbedrock,identity]",
 ]
 
 [dependency-groups]
@@ -190,7 +223,11 @@ diagrid = ["py.typed"]
 exclude-newer = "1 days"
 # dapr-agents is released by the same team, so its fixes are taken the day
 # they ship rather than after the one-day cooldown.
-exclude-newer-package = { dapr-agents = "0 days" }
+# The dapr entry is temporary: the dapr 1.19.1 wheel was uploaded on
+# 2026-12-14 and the one-day cooldown would not admit it yet. Remove it once
+# 1.19.1 is a day old, so dapr goes back to the cooldown every other
+# dependency gets.
+exclude-newer-package = { dapr = "0 days", dapr-agents = "0 days" }
 # Allow pre-release packages when required by a dependency. HolmesGPT pulls
 # in ``azure-mgmt-sql>=4.0.0b21`` (the 4.x line is still in beta on PyPI);
 # without this setting uv refuses to resolve the workspace lock.

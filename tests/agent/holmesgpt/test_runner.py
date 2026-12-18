@@ -200,3 +200,74 @@ def test_build_fastapi_app_has_oauth_middleware():
     app = r.build_fastapi_app()
     middleware_types = [cls for cls, _, _ in app.user_middleware]
     assert OAuthMiddleware in middleware_types
+
+
+SIDECAR_PATHS = [
+    "/dapr/config",
+    "/dapr/subscribe",
+    "/healthz",
+    "/actors/dapr.internal.default.holmes.workflow/wf-1/method/remind/start",
+]
+
+USER_ROUTES = [
+    ("POST", "/investigations"),
+    ("POST", "/investigations/"),
+    ("GET", "/investigations/wf-1"),
+    ("GET", "/investigations/wf-1/stream"),
+    ("POST", "/investigations/wf-1/approve"),
+    ("POST", "/investigations/wf-1/frontend_result"),
+    ("POST", "/investigations/wf-1/stop"),
+    ("POST", "/investigations/wf-1/purge"),
+]
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("path", SIDECAR_PATHS)
+def test_build_fastapi_app_leaves_sidecar_routes_unverified(method, path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_runner().build_fastapi_app())
+
+    resp = client.request(method, path)
+
+    # The router answered, so the middleware let the call through; a
+    # refusal would be a 401.
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "Not Found"}
+
+
+@pytest.mark.parametrize("method, path", USER_ROUTES)
+def test_build_fastapi_app_requires_a_user_on_every_investigation_route(method, path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_runner().build_fastapi_app())
+
+    resp = client.request(method, path, json={})
+
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "oauth.missing_token"
+
+
+@pytest.mark.parametrize("path", ["/daprx", "/actors-old/wf-1", "/healthzX"])
+def test_build_fastapi_app_exemption_stops_at_a_segment_boundary(path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_runner().build_fastapi_app())
+
+    resp = client.get(path)
+
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "oauth.missing_token"
+
+
+def test_build_fastapi_app_serves_no_user_route_under_a_sidecar_path():
+    from diagrid.agent.holmesgpt.runner import _SIDECAR_PATHS
+
+    paths = {route.path for route in _runner().build_fastapi_app().routes}
+
+    assert "/investigations" in paths
+    for path in paths:
+        for exempt in _SIDECAR_PATHS:
+            assert path != exempt and not path.startswith(exempt + "/"), (
+                f"{path} is served without a verified user"
+            )

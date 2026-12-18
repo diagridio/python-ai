@@ -3,13 +3,14 @@
 
 """App-side identity surface for Catalyst agents.
 
-Two lines of app code buy verified inbound identity::
+A few lines of app code buy verified inbound identity on the user-facing
+routes, leaving the Dapr sidecar's own calls to the app unverified::
 
     from diagrid.identity import OAuthConfig
     from diagrid.identity.asgi import OAuthMiddleware
 
     oauth = OAuthConfig(scopes={"agent.invoke"})
-    app.add_middleware(OAuthMiddleware, config=oauth)
+    app.add_middleware(OAuthMiddleware, config=oauth, protected_paths={"/invoke"})
 
 Handlers read the verified caller with
 :func:`diagrid.identity.asgi.verified_user`::
@@ -24,6 +25,14 @@ already had to construct — see :mod:`diagrid.identity.http`::
     from diagrid.identity.http import AsyncClient
 
     client = AsyncClient()
+
+Runs start as the user inside :func:`acting_as`, given a token or a token
+provider; see :mod:`diagrid.identity.start` for the workflow client side::
+
+    from diagrid.identity import acting_as
+
+    with acting_as(get_token):
+        runner.invoke(input)
 
 Nothing here imports the optional runtime dependencies; ``asgi``,
 ``verifier`` and ``http`` each pull their own, so importing this module
@@ -44,21 +53,44 @@ from typing import (
     runtime_checkable,
 )
 
+from diagrid.identity.acting import TokenProvider, acting_as
 from diagrid.identity.errors import (
     IdentityNotConfiguredError,
     OAuthErrorCodes,
+    SessionConfigurationError,
+    SessionExpiredError,
+    SessionForwardUnsupportedError,
+    SessionInsufficientScopeError,
+    SessionInvalidError,
+    SignInRequired,
     TokenVerificationError,
+    UserTokenErrorCodes,
+    UserTokenRejectedError,
     VerifierNotReadyError,
+    WorkflowSessionError,
+    WorkflowSessionErrorCodes,
 )
 
 __all__ = [
     "IdentityNotConfiguredError",
     "OAuthConfig",
     "OAuthErrorCodes",
+    "SessionConfigurationError",
+    "SessionExpiredError",
+    "SessionForwardUnsupportedError",
+    "SessionInsufficientScopeError",
+    "SessionInvalidError",
+    "SignInRequired",
+    "TokenProvider",
     "TokenVerificationError",
     "TokenVerifier",
+    "UserTokenErrorCodes",
+    "UserTokenRejectedError",
     "VerifiedUser",
     "VerifierNotReadyError",
+    "WorkflowSessionError",
+    "WorkflowSessionErrorCodes",
+    "acting_as",
 ]
 
 

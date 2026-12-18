@@ -135,10 +135,15 @@ class PydanticAIMapper(BaseAgentMapper):
             if parts:
                 return "\n".join(parts)
 
-        # Check _instructions (list of strings or callables)
+        # Check _instructions (list of strings or callables, which Pydantic AI 2.x wraps in a
+        # `SourcedInstruction` holding the original as `instruction`)
         instructions = getattr(agent, "_instructions", [])
         if instructions:
-            parts = [inst for inst in instructions if isinstance(inst, str)]
+            parts = [
+                inst
+                for inst in (getattr(i, "instruction", i) for i in instructions)
+                if isinstance(inst, str)
+            ]
             if parts:
                 return "\n".join(parts)
 

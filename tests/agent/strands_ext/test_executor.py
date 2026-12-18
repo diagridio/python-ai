@@ -220,7 +220,7 @@ class TestExecutorIntegration:
 
             activity_calls = []
 
-            async def mock_call_activity(name, input):
+            async def mock_call_activity(name, input, propagation=None):
                 activity_calls.append(name)
                 await asyncio.sleep(0.01)
                 return {
@@ -261,7 +261,7 @@ class TestExecutorIntegration:
 
             call_order = []
 
-            async def mock_call_activity(name, input):
+            async def mock_call_activity(name, input, propagation=None):
                 call_order.append(name)
                 return {"status": "success", "content": [{"text": "ok"}]}
 

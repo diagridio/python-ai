@@ -8,10 +8,23 @@ import logging
 import uuid
 from typing import Any, AsyncIterator, Generator, Optional, TYPE_CHECKING
 
+from dapr.ext.workflow import TaskFailedError
+
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
+from diagrid.identity.workflow import workflow_session
 
 from .history import HistoryStore, resolve_window_size, trim_history
+from .session import (
+    SESSION_PROPAGATION,
+    McpClientFactory,
+    NonRetryableError,
+    require_identity_extra,
+    run_tool,
+    session_error_result,
+)
+from .tool_result import tool_result_from_event
+from .tool_specs import find_tool, model_tool_specs
 from .workflow import WorkflowOutput
 
 if TYPE_CHECKING:
@@ -94,6 +107,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         max_iterations: Optional[int] = None,
         registry_config: Optional[Any] = None,
         state_store: Optional[Any] = None,
+        mcp_client_factory: Optional[McpClientFactory] = None,
     ):
         """Initialize the runner.
 
@@ -105,8 +119,16 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             max_iterations: Maximum number of LLM call iterations (default: 25)
             registry_config: Optional registry configuration for metadata extraction
             state_store: Optional DaprStateStore for agent memory persistence.
+            mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
+                once per MCP tool activity so the call acts as the run's user.
+                Not needed for tools listed by ``mcp_client``, which never use
+                it.  Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                refused session fails the call as non-retryable.  Needs the
+                ``identity`` extra; without it this raises ``ImportError``.
         """
+        require_identity_extra(mcp_client_factory)
         self._agent = agent
+        self._mcp_client_factory = mcp_client_factory
 
         super().__init__(
             name,
@@ -137,6 +159,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         # Store references for closures
         agent_ref = self._agent
         history = self._history
+        mcp_client_factory = self._mcp_client_factory
 
         # ============================================================
         # Activities: load and save conversation history
@@ -161,9 +184,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             system_prompt = input_data.get("system_prompt", "")
 
             try:
-                tool_specs = [
-                    tool.tool_spec for tool in agent_ref.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent_ref.tool_registry.registry)
 
                 async def _call() -> tuple[list[Any], str]:
                     from strands.event_loop.streaming import process_stream
@@ -232,7 +253,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             tool_input = input_data.get("tool_input", {})
 
             try:
-                tool = agent_ref.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent_ref.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "toolUseId": tool_use_id,
@@ -246,28 +267,16 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                     "input": tool_input,
                 }
 
-                async def _execute() -> Any:
-                    result = None
-                    async for event in tool.stream(tool_use, {}):
-                        result = event
-                    return result
+                with workflow_session(ctx) as session:
+                    events = asyncio.run(
+                        run_tool(tool, tool_use, session, mcp_client_factory)
+                    )
+                result = events[-1] if events else None
 
-                result = asyncio.run(_execute())
+                return tool_result_from_event(result, tool_use_id)
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
-
-                return tool_result
-
+            except NonRetryableError:
+                raise
             except Exception as e:
                 logger.error("execute_tool_activity failed for %s: %s", tool_name, e)
                 import traceback
@@ -339,14 +348,18 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                         }
                     )
 
-                    result = yield ctx.call_activity(
-                        execute_tool_activity,
-                        input={
-                            "tool_name": t_name,
-                            "tool_use_id": t_id,
-                            "tool_input": t_input,
-                        },
-                    )
+                    try:
+                        result = yield ctx.call_activity(
+                            execute_tool_activity,
+                            input={
+                                "tool_name": t_name,
+                                "tool_use_id": t_id,
+                                "tool_input": t_input,
+                            },
+                            propagation=SESSION_PROPAGATION,
+                        )
+                    except TaskFailedError as e:
+                        result = session_error_result(e, t_id)
                     tool_results.append({"toolResult": result})
 
                 messages.append({"role": "user", "content": tool_results})

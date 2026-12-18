@@ -33,7 +33,7 @@ DEFAULT_KIND_CLUSTER = "catalyst-agents"
 DEFAULT_NAMESPACE = "catalyst-agents"
 
 # Scripts repo — contains kind-config.yaml and the catalyst-agents helm chart
-SCRIPTS_REPO_URL = "https://github.com/diagridio/catalyst-quickstarts"
+SCRIPTS_REPO_URL = "https://github.com/diagrid-labs/diagrid-quickstarts"
 SCRIPTS_REPO_BRANCH = "main"
 
 # Kind config
@@ -84,7 +84,7 @@ DEFAULT_HELM_OCI_CHART = "oci://ghcr.io/diagridio/charts/catalyst-agents"
 DEFAULT_HELM_CHART_VERSION = ""
 
 # Quickstart repo
-QUICKSTART_REPO_URL = "https://github.com/diagridio/catalyst-quickstarts"
+QUICKSTART_REPO_URL = "https://github.com/diagrid-labs/diagrid-quickstarts"
 QUICKSTART_SUBDIRS = {
     "dapr-agents": "agents/dapr-agents/durable-agent",
     "langgraph": "agents/langgraph",

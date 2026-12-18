@@ -12,14 +12,28 @@ Each tool call becomes a separate Dapr workflow activity, providing:
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
-from typing import Any, Generator
+from typing import Any, Generator, Optional
 
+from dapr.ext.workflow import TaskFailedError
 from strands import Agent
 from strands.types.tools import ToolUse
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
+from diagrid.agent.strands.session import (
+    SESSION_PROPAGATION,
+    McpClientFactory,
+    NonRetryableError,
+    require_identity_extra,
+    run_tool,
+    session_error_result,
+)
+from diagrid.agent.strands.tool_result import tool_result_from_event
+from diagrid.agent.strands.tool_specs import find_tool, model_tool_specs
+from diagrid.identity.workflow import workflow_session
+from diagrid.identity.start import workflow_client
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +77,11 @@ class DurableAgent:
     Like a plain Strands ``Agent``, a ``DurableAgent`` is one conversation:
     each call starts from ``agent.messages`` and, when it finishes, writes the
     full message list back to ``agent.messages``.
+
+    A ``DurableAgent`` always executes its own workflows: ``start()``, or else
+    the first call, starts the workflow runtime in this process. It does not read
+    ``AGENT_WORKER``. To split an agent into a front end and separate workers,
+    use ``DaprWorkflowAgentRunner``.
     """
 
     def __init__(
@@ -70,6 +89,7 @@ class DurableAgent:
         agent: Agent,
         *,
         name: str,
+        mcp_client_factory: Optional[McpClientFactory] = None,
     ):
         """Create a durable wrapper around a Strands Agent.
 
@@ -79,26 +99,49 @@ class DurableAgent:
                 ``dapr.strands.<TitleCaseName>.workflow`` — the name is
                 TitleCased/sanitized via ``build_workflow_name`` (e.g.
                 ``"schedule-planner"`` → ``dapr.strands.SchedulePlanner.workflow``).
+            mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
+                once per MCP tool activity so the call acts as the run's user.
+                Not needed for tools listed by ``mcp_client``, which never use
+                it.  Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                refused session fails the call as non-retryable.  Needs the
+                ``identity`` extra; without it this raises ``ImportError``.
         """
+        require_identity_extra(mcp_client_factory)
         self._agent = agent
         self._name = name
+        self._mcp_client_factory = mcp_client_factory
         self._sanitized_name = sanitize_agent_name(name)
         self._workflow_name = build_workflow_name("strands", name)
 
-        # Dapr components (initialized on first call)
+        # Dapr components (initialized by start() or the first call)
         self._workflow_runtime: Any = None
         self._workflow_client: Any = None
         self._workflow_func: Any = None  # Reference to the registered workflow function
         self._initialized = False
+        # Concurrent first calls must not register or start the runtime twice.
+        self._start_lock = threading.Lock()
 
-    def _initialize_dapr(self) -> None:
-        """Initialize Dapr workflow runtime and register activities."""
+    def start(self) -> None:
+        """Start this agent's workflow worker without running a task.
+
+        Registers the agent's workflow and activities, starts the workflow
+        runtime in this process, and creates the workflow client.  Running a
+        task starts it when needed; call it yourself to have the worker
+        running before the first task, for example when a server starts.
+        Calling it again does nothing, from any thread.
+        """
         if self._initialized:
             return
+        with self._start_lock:
+            if self._initialized:
+                return
+            self._start()
 
+    def _start(self) -> None:
         from dapr.ext.workflow import WorkflowRuntime, DaprWorkflowClient
 
         agent = self._agent
+        mcp_client_factory = self._mcp_client_factory
 
         self._workflow_runtime = WorkflowRuntime()
 
@@ -119,9 +162,7 @@ class DurableAgent:
 
             try:
                 # Get tool specs
-                tool_specs = [
-                    tool.tool_spec for tool in agent.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent.tool_registry.registry)
 
                 # Call the model and process stream using Strands' built-in parser
                 async def _call() -> tuple[list[Any], str]:
@@ -214,7 +255,7 @@ class DurableAgent:
             )
 
             try:
-                tool = agent.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "tool_use_id": tool_use_id,
@@ -228,26 +269,14 @@ class DurableAgent:
                     "input": tool_input,
                 }
 
-                # Execute the tool
-                async def _execute() -> Any:
-                    result = None
-                    async for event in tool.stream(tool_use, {}):
-                        result = event
-                    return result
+                # Execute the tool as the run's user
+                with workflow_session(ctx) as session:
+                    events = asyncio.run(
+                        run_tool(tool, tool_use, session, mcp_client_factory)
+                    )
+                result = events[-1] if events else None
 
-                result = asyncio.run(_execute())
-
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
+                tool_result = tool_result_from_event(result, tool_use_id)
 
                 print(
                     f"[ACTIVITY:tool:{tool_name}] Completed: {tool_result.get('status')}",
@@ -255,6 +284,8 @@ class DurableAgent:
                 )
                 return tool_result
 
+            except NonRetryableError:
+                raise
             except Exception as e:
                 print(f"[ACTIVITY:tool:{tool_name}] Error: {e}", flush=True)
                 import traceback
@@ -349,14 +380,18 @@ class DurableAgent:
                     )
 
                     # Each tool call is a separate activity!
-                    result = yield ctx.call_activity(
-                        execute_tool_activity,
-                        input={
-                            "tool_name": tool_name,
-                            "tool_use_id": tool_use_id,
-                            "tool_input": tool_input,
-                        },
-                    )
+                    try:
+                        result = yield ctx.call_activity(
+                            execute_tool_activity,
+                            input={
+                                "tool_name": tool_name,
+                                "tool_use_id": tool_use_id,
+                                "tool_input": tool_input,
+                            },
+                            propagation=SESSION_PROPAGATION,
+                        )
+                    except TaskFailedError as e:
+                        result = session_error_result(e, tool_use_id)
                     tool_results.append({"toolResult": result})
 
                 # Add tool results to messages
@@ -392,15 +427,19 @@ class DurableAgent:
         self._workflow_runtime.start()
         print("[DurableAgent] Initialized with per-tool activities", flush=True)
 
-        # Create workflow client (new API, not deprecated)
-        self._workflow_client = DaprWorkflowClient()
+        # Its starts carry the open acting_as user, as the core runner's do.
+        self._workflow_client = workflow_client(DaprWorkflowClient)
         time.sleep(1)
 
         self._initialized = True
 
     def __call__(self, task: str, timeout_seconds: int = 120) -> str:
-        """Run the agent with the given task."""
-        self._initialize_dapr()
+        """Run the agent with the given task.
+
+        Inside :func:`diagrid.identity.acting_as`, the run starts as that user,
+        so its tool calls act as them; outside it, the run has no user.
+        """
+        self.start()
 
         instance_id = f"{self._workflow_name}_{uuid.uuid4().hex[:8]}"
 

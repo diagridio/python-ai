@@ -59,6 +59,7 @@ _ADAPTERS: tuple[tuple[str, str], ...] = (
     ("diagrid.agent.claude_agents", "DaprWorkflowAgentRunner"),
     ("diagrid.agent.langchain", "DaprWorkflowAgentRunner"),
     ("diagrid.agent.smolagents", "DaprWorkflowAgentRunner"),
+    ("diagrid.agent.awsbedrock", "AgentcoreRunner"),
 )
 
 

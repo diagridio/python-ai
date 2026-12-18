@@ -62,6 +62,33 @@ The extension wraps Strands agent execution in a Dapr Workflow:
 Each iteration of the agent loop is checkpointed, so if the process fails,
 the workflow resumes from the last successful activity.
 
+## MCP Servers
+
+`mcp_client(name)` connects to an MCP server registered with Diagrid, through
+the app's own sidecar. Give the agent one per server:
+
+```python
+from diagrid.agent.strands import DurableAgent, mcp_client
+
+agent = Agent(
+    model="us.amazon.nova-pro-v1:0",
+    tools=[mcp_client("github"), mcp_client("jira")],
+)
+durable = DurableAgent(agent, name="triage")
+```
+
+Each MCP tool call then runs on a fresh client to that tool's own server and
+acts as the run's user. Listing the tools happens when the agent is built, so
+it carries no run's user. Needs `pip install "diagrid[strands,identity]"`.
+
+This applies only when the agent runs through `DurableAgent`. Under the
+whole-agent workflow (`DaprAgentWorkflow`), `mcp_client` tools run on their
+shared client and do not act as the run's user.
+
+For a server that is not behind the sidecar, pass
+`mcp_client_factory=(DiagridIdentityAuth) -> MCPClient` instead. It builds the
+client for every MCP tool not listed by `mcp_client`.
+
 ## Advanced Usage
 
 Using the decorator pattern:
@@ -92,3 +119,19 @@ agent = Agent(
     hooks=[session_manager],
 )
 ```
+
+Running as the user:
+
+```python
+from diagrid.identity import acting_as
+
+durable = DurableAgent(agent, name="paper-searcher", mcp_client_factory=factory)
+durable.start()  # start the workflow worker now, before the first task
+
+with acting_as(user_token):
+    result = durable("Search for AI papers")
+```
+
+Inside `acting_as`, the run starts as that user and its MCP tool calls act as
+them. Outside it, the run has no user. See
+[`examples/strands/mcp_as_user.py`](https://github.com/diagridio/python-ai/blob/main/examples/strands/mcp_as_user.py).
