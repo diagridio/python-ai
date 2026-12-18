@@ -39,8 +39,12 @@ pip install "diagrid[adk]"
 # For Strands
 pip install "diagrid[strands]"
 
-# For Pydantic AI
-pip install "diagrid[pydantic_ai]"
+# For Pydantic AI, plus the Pydantic AI extra of your model provider, such as
+# [openai], [anthropic] or [google] (or the full `pydantic-ai`, which has them all)
+pip install "diagrid[pydantic_ai]" "pydantic-ai-slim[openai]"
+
+# For Pydantic AI with DaprWorkflowAgentRunner, which also needs agent-core
+pip install "diagrid[pydantic_ai,agent-core]" "pydantic-ai-slim[openai]"
 
 # For OpenAI Agents
 pip install "diagrid[openai_agents]"
@@ -65,6 +69,10 @@ pip install "diagrid[holmesgpt]"
 ```
 
 > **Note:** `diagrid[holmesgpt]` is intentionally not part of `diagrid[all]`. HolmesGPT ships strict pins on `fastapi`, `uvicorn`, `cachetools`, `mcp`, and `httpx[socks]` that conflict with the looser constraints used by the other agent extras. Install it in its own environment.
+
+> **Note:** Pydantic AI's OpenAI models need the `openai` 3 SDK, but CrewAI needs `openai` below 3, so `pydantic-ai-slim[openai]` can't be installed next to `diagrid[crewai]` or `diagrid[all]`, which includes it. Give a Pydantic AI agent on OpenAI models an environment of its own, or use another model provider, such as Anthropic or Google.
+
+> **Upgrading a Pydantic AI agent from 0.6.0 or earlier:** let its running workflows complete, or terminate them, before you deploy the upgrade. The integration now runs on Pydantic AI's durable execution API. Its workflow keeps its name but schedules different activities, so a workflow that the earlier version started fails when it's replayed. The earlier Python API was removed too. See [Upgrading from 0.6.0 or Earlier](https://github.com/diagridio/python-ai/blob/main/examples/pydantic_ai/README.md#upgrading-from-060-or-earlier).
 
 ## Quickstart
 
@@ -107,7 +115,7 @@ Your code can run anywhere (local machine, Kubernetes, EC2, etc.) while the full
 
 Two paths to your first running agent:
 
-- **Managed quickstart templates** — `diagridpy init my-project --framework langgraph` bootstraps a Diagrid project, local kind cluster, Helm chart, and framework template in one command. Templates are cloned from [`diagridio/catalyst-quickstarts`](https://github.com/diagridio/catalyst-quickstarts).
+- **Managed quickstart templates** — `diagridpy init my-project --framework langgraph` bootstraps a Diagrid project, local kind cluster, Helm chart, and framework template in one command. Templates are cloned from [`diagrid-labs/diagrid-quickstarts`](https://github.com/diagrid-labs/diagrid-quickstarts).
 - **In-repo code samples** — clone this repo and run any framework's example directly. See [`examples/`](https://github.com/diagridio/python-ai/tree/main/examples) for the index, or jump straight to a framework: [`langgraph`](https://github.com/diagridio/python-ai/tree/main/examples/langgraph), [`crewai`](https://github.com/diagridio/python-ai/tree/main/examples/crewai), [`adk`](https://github.com/diagridio/python-ai/tree/main/examples/adk), [`strands`](https://github.com/diagridio/python-ai/tree/main/examples/strands), [`openai_agents`](https://github.com/diagridio/python-ai/tree/main/examples/openai_agents), [`claude_agents`](https://github.com/diagridio/python-ai/tree/main/examples/claude_agents), [`pydantic_ai`](https://github.com/diagridio/python-ai/tree/main/examples/pydantic_ai), [`deepagents`](https://github.com/diagridio/python-ai/tree/main/examples/deepagents), [`langchain`](https://github.com/diagridio/python-ai/tree/main/examples/langchain), [`smolagents`](https://github.com/diagridio/python-ai/tree/main/examples/smolagents), [`holmesgpt`](https://github.com/diagridio/python-ai/tree/main/examples/holmesgpt).
 
 ## Getting Started with Diagrid
@@ -126,14 +134,24 @@ puts it back on the calls your agent makes on the caller's behalf.
 pip install "diagrid[identity]"
 ```
 
-Two lines wire it up:
+A few lines wire it up:
 
 ```python
 from diagrid.identity import OAuthConfig
 from diagrid.identity.asgi import OAuthMiddleware
 
-app.add_middleware(OAuthMiddleware, config=OAuthConfig(scopes={"agent.invoke"}))
+app.add_middleware(
+    OAuthMiddleware,
+    config=OAuthConfig(scopes={"agent.invoke"}),
+    protected_paths={"/invoke"},
+)
 ```
+
+`protected_paths` lists the routes that need a user. The Dapr sidecar calls the app itself, at `/dapr/config`, health checks and actor routes, with no user token, so every other path passes through unverified. Leave it out and every request is verified, which refuses the sidecar's own calls. Paths are literal, not route templates or wildcards.
+
+An app with route templates such as `/users/{user_id}` passes `exempt_paths` instead: every request is verified except those under one of its entries, each matching that path and every path below it, so `exempt_paths={"/dapr", "/actors", "/healthz"}` lets the sidecar through and a route added later is verified. These entries are literal too, with no wildcards. Pass one of the two, not both.
+
+Both lists hold full paths as this app sees them. A parent app's mount or `root_path` is not part of them, but the prefix of a `Mount` inside this app is: a `Route("/ask")` under the app's own `Mount("/api")` is listed as `/api/ask`.
 
 ### Reading the verified caller
 
@@ -447,8 +465,11 @@ never checked against a foreign issuer's keys — and otherwise `issuer` + `/jwk
 If nothing resolves, a token-carrying request is answered 503
 `oauth.not_configured` rather than let through.
 
-Tokens are accepted for RS256 and ES256 only, must carry `exp`, `iss` and `sub`, are
-allowed 120s of clock skew, and the key set is cached for 300s.
+A token's `alg` must fit the key its `kid` names: RS256/384/512 or PS256/384/512 for an
+RSA key, ES256, ES384 or ES512 for an EC key on P-256, P-384 or P-521, and exactly the
+key's own `alg` when its JWK publishes one. Anything else, `none` and HS* included, is
+refused. Tokens must carry `exp`, `iss` and `sub`, are allowed 120s of clock skew, and
+the key set is cached for 300s.
 
 ### Supplying the verifier yourself
 

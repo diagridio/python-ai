@@ -23,6 +23,8 @@ from .session import (
     run_tool,
     session_error_result,
 )
+from .tool_result import tool_result_from_event
+from .tool_specs import find_tool, model_tool_specs
 from .workflow import WorkflowOutput
 
 if TYPE_CHECKING:
@@ -119,7 +121,8 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             state_store: Optional DaprStateStore for agent memory persistence.
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
-                Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                Not needed for tools listed by ``mcp_client``, which never use
+                it.  Build its transport on ``diagrid.identity.http.AsyncClient`` so a
                 refused session fails the call as non-retryable.  Needs the
                 ``identity`` extra; without it this raises ``ImportError``.
         """
@@ -181,9 +184,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             system_prompt = input_data.get("system_prompt", "")
 
             try:
-                tool_specs = [
-                    tool.tool_spec for tool in agent_ref.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent_ref.tool_registry.registry)
 
                 async def _call() -> tuple[list[Any], str]:
                     from strands.event_loop.streaming import process_stream
@@ -252,7 +253,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             tool_input = input_data.get("tool_input", {})
 
             try:
-                tool = agent_ref.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent_ref.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "toolUseId": tool_use_id,
@@ -272,19 +273,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                     )
                 result = events[-1] if events else None
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
-
-                return tool_result
+                return tool_result_from_event(result, tool_use_id)
 
             except NonRetryableError:
                 raise

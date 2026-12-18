@@ -29,7 +29,7 @@ retries, as for any other session call.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 _INSTALL_HINT = (
     "diagrid.agent.langgraph.mcp needs langchain-mcp-adapters and httpx2; "
@@ -42,11 +42,8 @@ try:
     from langchain_mcp_adapters.sessions import StreamableHttpConnection
     from langchain_mcp_adapters.tools import load_mcp_tools
 
-    from diagrid.identity.auth import (
-        DiagridIdentityAuth,
-        _is_original_origin,
-        _is_sidecar,
-    )
+    from diagrid.agent.core.tool_names import cap_tool_name
+    from diagrid.identity.auth import DiagridIdentityAuth, _drop_off_sidecar
     from diagrid.identity.http import AsyncClient
 except ImportError as exc:
     raise ImportError(_INSTALL_HINT) from exc
@@ -99,26 +96,6 @@ class IdentityClientFactory:
             follow_redirects=True,
             event_hooks=hooks,
         )
-
-
-def _drop_off_sidecar(
-    headers: Dict[str, str], sidecar_url: Optional[str]
-) -> Callable[[httpx2.Request], Any]:
-    """A request hook removing *headers* from any request not to the sidecar.
-
-    Keeps them only on the original origin, and only when that is the sidecar.
-    httpx2 strips only ``Authorization`` on a cross-origin redirect, so a
-    ``dapr-api-token`` would otherwise follow the redirect to another host, and
-    a connection pointed straight at an MCP server would send it there.
-    """
-    names = tuple(headers)
-
-    async def hook(request: httpx2.Request) -> None:
-        if not (_is_original_origin(request) and _is_sidecar(request.url, sidecar_url)):
-            for name in names:
-                request.headers.pop(name, None)
-
-    return hook
 
 
 def _as_httpx2_timeout(timeout: Any) -> httpx2.Timeout:
@@ -174,5 +151,39 @@ async def load_run_tools(connection: StreamableHttpConnection) -> List[BaseTool]
     Call it inside a node, on every run: the list is fetched under the run's
     session, and each tool call opens its own MCP session under whichever
     session is current when it runs.
+
+    A tool name over 64 characters, which the model would reject, is
+    shortened by :func:`~diagrid.agent.core.tool_names.cap_tool_name`.
+    Bind the returned tools to the model and hand the same list to the
+    ``ToolNode``, so both use that name; each tool still calls the server by
+    the server's own name.
+
+    Raises:
+        ValueError: Two of the server's tools would get the same name.
     """
-    return await load_mcp_tools(None, connection=connection)
+    return _with_model_names(await load_mcp_tools(None, connection=connection))
+
+
+def _with_model_names(tools: List[BaseTool]) -> List[BaseTool]:
+    """*tools*, each renamed on a copy where its name is over the limit.
+
+    The adapter's tool calls the server by the MCP tool's own name, which it
+    holds apart from ``name``, so the rename reaches only the model and the
+    ``ToolNode`` lookup.
+    """
+    renamed: List[BaseTool] = []
+    seen: Dict[str, str] = {}
+    for tool in tools:
+        model_name = cap_tool_name(tool.name)
+        if model_name in seen:
+            raise ValueError(
+                f"MCP tools {seen[model_name]!r} and {tool.name!r} would both be "
+                f"named {model_name!r}"
+            )
+        seen[model_name] = tool.name
+        renamed.append(
+            tool
+            if model_name == tool.name
+            else tool.model_copy(update={"name": model_name})
+        )
+    return renamed

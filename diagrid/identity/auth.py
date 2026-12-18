@@ -16,7 +16,16 @@ import json
 import logging
 import os
 import threading
-from typing import Dict, Generator, Optional, Set, Union
+from typing import (
+    Awaitable,
+    Callable,
+    Collection,
+    Dict,
+    Generator,
+    Optional,
+    Set,
+    Union,
+)
 
 import httpx2
 
@@ -33,7 +42,11 @@ from diagrid.identity.workflow import (
 logger = logging.getLogger(__name__)
 
 CREDENTIAL_HEADERS = (SESSION_HEADER, EXECUTION_HEADER, USER_TOKEN_HEADER)
+# The sidecar's API token: for the sidecar alone, whatever origin was called.
+API_TOKEN_HEADER = "dapr-api-token"
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
+_DEFAULT_SIDECAR_HOST = "127.0.0.1"
+_DEFAULT_SIDECAR_PORT = "3500"
 
 # httpx2 copies a request's ``extensions`` onto each redirect hop it builds,
 # so an origin stamped on the first hop survives to be compared against later
@@ -43,6 +56,7 @@ _AUTH_EXTENSION = "diagrid_identity_auth"
 
 __all__ = [
     "DiagridIdentityAuth",
+    "default_sidecar_url",
     "session_error_from_response",
     "workflow_session_headers",
 ]
@@ -60,6 +74,13 @@ def _warn_once(message: str, *args: object) -> None:
     logger.warning(message, *args)
 
 
+def default_sidecar_url() -> str:
+    """The app's own sidecar, as the Dapr environment names it."""
+    host = os.environ.get("DAPR_RUNTIME_HOST") or _DEFAULT_SIDECAR_HOST
+    port = os.environ.get("DAPR_HTTP_PORT") or _DEFAULT_SIDECAR_PORT
+    return os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
+
+
 def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool:
     """Whether *url* has the sidecar's origin.
 
@@ -68,9 +89,7 @@ def _is_sidecar(url: Union[str, httpx2.URL], sidecar_url: Optional[str]) -> bool
     to different processes.
     """
     if not sidecar_url:
-        host = os.environ.get("DAPR_RUNTIME_HOST") or "127.0.0.1"
-        port = os.environ.get("DAPR_HTTP_PORT") or "3500"
-        sidecar_url = os.environ.get("DAPR_HTTP_ENDPOINT") or f"http://{host}:{port}"
+        sidecar_url = default_sidecar_url()
     try:
         target, sidecar = httpx2.URL(url).origin, httpx2.URL(sidecar_url).origin
     except (ValueError, httpx2.InvalidURL):
@@ -112,6 +131,50 @@ def _is_original_origin(request: httpx2.Request) -> bool:
     origin = request.url.origin
     original = request.extensions.setdefault(_ORIGIN_EXTENSION, origin)
     return bool(origin == original)
+
+
+def _drop_off_sidecar(
+    headers: Collection[str],
+    sidecar_url: Optional[str],
+    *,
+    sidecar_only: Optional[Collection[str]] = None,
+) -> Callable[[httpx2.Request], Awaitable[None]]:
+    """A request hook removing caller-set *headers* a hop must not carry.
+
+    Every one of them is removed once a redirect leaves the origin first
+    called.  Those in *sidecar_only*, all of *headers* when it is ``None``,
+    are also removed from any request not to the sidecar.  httpx2 strips only
+    ``Authorization`` on a cross-origin redirect, so a ``dapr-api-token``
+    would otherwise follow a redirect to another host.  Withholding a
+    *sidecar_only* header from the origin first called logs a warning once,
+    since otherwise the only sign is the server's 401.
+    """
+    names = tuple(headers)
+    sidecar_names = {
+        name.lower() for name in (names if sidecar_only is None else sidecar_only)
+    }
+    sidecar_hint = (
+        f"set to {sidecar_url}"
+        if sidecar_url
+        else "found from DAPR_HTTP_ENDPOINT or DAPR_RUNTIME_HOST:DAPR_HTTP_PORT"
+    )
+
+    async def hook(request: httpx2.Request) -> None:
+        on_origin = _is_original_origin(request)
+        on_sidecar = on_origin and _is_sidecar(request.url, sidecar_url)
+        for name in names:
+            if on_origin and name.lower() in sidecar_names and not on_sidecar:
+                if request.headers.pop(name, None) is not None:
+                    _warn_once(
+                        "%s withheld from %s: it goes only to the sidecar, %s",
+                        name,
+                        _format_origin(request.url.origin),
+                        sidecar_hint,
+                    )
+            elif not on_origin:
+                request.headers.pop(name, None)
+
+    return hook
 
 
 def _clear_credentials(request: httpx2.Request) -> None:

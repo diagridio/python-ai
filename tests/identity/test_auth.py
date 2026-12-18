@@ -253,3 +253,119 @@ def test_grant_is_never_logged(caplog):
         _sent(DiagridIdentityAuth())
         _sent(DiagridIdentityAuth(), url="https://evil.example/x")
     assert GRANT not in caplog.text
+
+
+def _hooked(hook, url):
+    request = httpx2.Request(
+        "POST", url, headers={"dapr-api-token": "api", "x-trace": "t"}
+    )
+    asyncio.run(hook(request))
+    return {name: request.headers.get(name) for name in ("dapr-api-token", "x-trace")}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://sidecar.example/mcp",
+        "https://Sidecar.EXAMPLE:443/mcp",
+        "HTTPS://sidecar.example:443/mcp",
+    ],
+)
+def test_drop_off_sidecar_treats_equivalent_origins_as_the_sidecar(url):
+    hook = auth_module._drop_off_sidecar(
+        ("dapr-api-token", "x-trace"), "https://SIDECAR.example:443"
+    )
+    assert _hooked(hook, url) == {"dapr-api-token": "api", "x-trace": "t"}
+
+
+def test_drop_off_sidecar_keeps_other_headers_for_a_server_called_directly():
+    hook = auth_module._drop_off_sidecar(
+        ("dapr-api-token", "x-trace"), SIDECAR, sidecar_only=("Dapr-Api-Token",)
+    )
+    assert _hooked(hook, "https://mcp.example/mcp") == {
+        "dapr-api-token": None,
+        "x-trace": "t",
+    }
+
+
+def test_drop_off_sidecar_drops_everything_on_a_hop_off_the_first_origin():
+    hook = auth_module._drop_off_sidecar(
+        ("dapr-api-token", "x-trace"), SIDECAR, sidecar_only=("dapr-api-token",)
+    )
+    first = httpx2.Request("POST", f"{SIDECAR}/mcp")
+    asyncio.run(hook(first))
+    hop = httpx2.Request(
+        "POST",
+        "https://elsewhere.example/mcp",
+        headers={"dapr-api-token": "api", "x-trace": "t"},
+        extensions=first.extensions,
+    )
+    asyncio.run(hook(hop))
+    assert "dapr-api-token" not in hop.headers
+    assert "x-trace" not in hop.headers
+
+
+def test_drop_off_sidecar_drops_everything_off_the_sidecar_by_default():
+    hook = auth_module._drop_off_sidecar(("dapr-api-token", "x-trace"), SIDECAR)
+    assert _hooked(hook, "https://mcp.example/mcp") == {
+        "dapr-api-token": None,
+        "x-trace": None,
+    }
+
+
+def test_drop_off_sidecar_restores_nothing_on_a_redirect_back_to_the_first_origin():
+    hook = auth_module._drop_off_sidecar(("dapr-api-token", "x-trace"), SIDECAR)
+    first = httpx2.Request(
+        "POST", f"{SIDECAR}/mcp", headers={"dapr-api-token": "api", "x-trace": "t"}
+    )
+    asyncio.run(hook(first))
+    assert first.headers["dapr-api-token"] == "api"
+    away = httpx2.Request(
+        "POST",
+        "https://elsewhere.example/mcp",
+        headers=first.headers,
+        extensions=first.extensions,
+    )
+    asyncio.run(hook(away))
+    back = httpx2.Request(
+        "POST", f"{SIDECAR}/mcp", headers=away.headers, extensions=away.extensions
+    )
+    asyncio.run(hook(back))
+    assert "dapr-api-token" not in back.headers
+    assert "x-trace" not in back.headers
+
+
+def test_drop_off_sidecar_warns_once_when_it_withholds_a_header_from_the_server(
+    caplog,
+):
+    hook = auth_module._drop_off_sidecar(
+        ("dapr-api-token", "x-trace"), None, sidecar_only=("dapr-api-token",)
+    )
+    with caplog.at_level(logging.WARNING, logger=auth_module.logger.name):
+        _hooked(hook, "https://dapr.example/mcp")
+        _hooked(hook, "https://dapr.example/mcp")
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 1
+    assert "dapr-api-token withheld from https://dapr.example:443" in warnings[0]
+    assert "DAPR_HTTP_ENDPOINT" in warnings[0]
+    assert "api" not in warnings[0].replace("dapr-api-token", "")
+
+
+def test_drop_off_sidecar_does_not_warn_for_the_sidecar_or_a_redirect_hop(caplog):
+    hook = auth_module._drop_off_sidecar(
+        ("dapr-api-token", "x-trace"), SIDECAR, sidecar_only=("dapr-api-token",)
+    )
+    with caplog.at_level(logging.WARNING, logger=auth_module.logger.name):
+        first = httpx2.Request(
+            "POST", f"{SIDECAR}/mcp", headers={"dapr-api-token": "api"}
+        )
+        asyncio.run(hook(first))
+        hop = httpx2.Request(
+            "POST",
+            "https://elsewhere.example/mcp",
+            headers={"dapr-api-token": "api"},
+            extensions=first.extensions,
+        )
+        asyncio.run(hook(hop))
+    assert caplog.records == []
+    assert "dapr-api-token" not in hop.headers

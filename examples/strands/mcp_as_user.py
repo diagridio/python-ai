@@ -18,6 +18,7 @@ from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_502_BAD_GATEWAY
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.tools.mcp import MCPClient
+from strands.types.exceptions import MCPClientInitializationError
 
 from diagrid.agent.strands import DurableAgent
 from diagrid.identity import OAuthConfig, UserTokenRejectedError
@@ -62,7 +63,7 @@ _tools_listed = False
 
 
 def _list_tools_once() -> None:
-    """List the tools as the first caller: a server that requires a user refuses none."""
+    """List the tools as the first caller: older sidecars refuse a listing with no user."""
     global _tools_listed
     if not _tools_listed:
         with mcp_client_factory(DiagridIdentityAuth()) as client:
@@ -83,13 +84,22 @@ def ask(request: Request) -> JSONResponse:
             return JSONResponse({"result": durable(task)})
     except UserTokenRejectedError as error:
         return JSONResponse({"error": error.code}, status_code=HTTP_401_UNAUTHORIZED)
+    except MCPClientInitializationError as error:
+        # The sidecar answers 404 for an MCP server that is missing or that this
+        # app ID has no access to, which the MCP client reports as a failed start.
+        hint = f"is MCP server {MCP_SERVER!r} there, and is this app ID granted access?"
+        return JSONResponse(
+            {"error": f"{error} ({hint})"}, status_code=HTTP_502_BAD_GATEWAY
+        )
     except (TimeoutError, RuntimeError) as error:
         # The run timed out or its workflow failed.
         return JSONResponse({"error": str(error)}, status_code=HTTP_502_BAD_GATEWAY)
 
 
-app = Starlette(routes=[Route("/ask", ask)])
-app.add_middleware(OAuthMiddleware, config=OAUTH)
+ASK_PATH = "/ask"
+app = Starlette(routes=[Route(ASK_PATH, ask)])
+# Only /ask needs a user: the sidecar's own calls to the app carry none.
+app.add_middleware(OAuthMiddleware, config=OAUTH, protected_paths={ASK_PATH})
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(env("APP_PORT", "8080")))

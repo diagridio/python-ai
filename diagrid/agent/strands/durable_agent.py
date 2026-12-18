@@ -30,6 +30,8 @@ from diagrid.agent.strands.session import (
     run_tool,
     session_error_result,
 )
+from diagrid.agent.strands.tool_result import tool_result_from_event
+from diagrid.agent.strands.tool_specs import find_tool, model_tool_specs
 from diagrid.identity.workflow import workflow_session
 from diagrid.identity.start import workflow_client
 
@@ -99,7 +101,8 @@ class DurableAgent:
                 ``"schedule-planner"`` → ``dapr.strands.SchedulePlanner.workflow``).
             mcp_client_factory: ``(DiagridIdentityAuth) -> MCPClient``, called
                 once per MCP tool activity so the call acts as the run's user.
-                Build its transport on ``diagrid.identity.http.AsyncClient`` so a
+                Not needed for tools listed by ``mcp_client``, which never use
+                it.  Build its transport on ``diagrid.identity.http.AsyncClient`` so a
                 refused session fails the call as non-retryable.  Needs the
                 ``identity`` extra; without it this raises ``ImportError``.
         """
@@ -159,9 +162,7 @@ class DurableAgent:
 
             try:
                 # Get tool specs
-                tool_specs = [
-                    tool.tool_spec for tool in agent.tool_registry.registry.values()
-                ]
+                tool_specs = model_tool_specs(agent.tool_registry.registry)
 
                 # Call the model and process stream using Strands' built-in parser
                 async def _call() -> tuple[list[Any], str]:
@@ -254,7 +255,7 @@ class DurableAgent:
             )
 
             try:
-                tool = agent.tool_registry.registry.get(tool_name or "")
+                tool = find_tool(agent.tool_registry.registry, tool_name or "")
                 if not tool:
                     return {
                         "tool_use_id": tool_use_id,
@@ -275,17 +276,7 @@ class DurableAgent:
                     )
                 result = events[-1] if events else None
 
-                # Handle different result formats
-                if isinstance(result, dict) and "toolResult" in result:
-                    tool_result = result["toolResult"]
-                elif isinstance(result, dict) and "status" in result:
-                    tool_result = result
-                else:
-                    tool_result = {
-                        "toolUseId": tool_use_id,
-                        "status": "success",
-                        "content": [{"text": str(result)}],
-                    }
+                tool_result = tool_result_from_event(result, tool_use_id)
 
                 print(
                     f"[ACTIVITY:tool:{tool_name}] Completed: {tool_result.get('status')}",

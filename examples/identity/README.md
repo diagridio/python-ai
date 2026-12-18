@@ -12,23 +12,29 @@ Two examples of the `diagrid.identity` surface:
 
 ## How it works
 
-The install is two lines of app code:
+The install is a few lines of app code:
 
 ```python
 config = OAuthConfig()
-app.add_middleware(OAuthMiddleware, config=config)
+app.add_middleware(
+    OAuthMiddleware, config=config, protected_paths={"/whoami", "/downstream"}
+)
 ```
 
 `OAuthConfig()` is fail-closed by default: `require_auth=True`, so a request with no
-token never reaches a handler. Issuer, audience and JWKS URI are left unset, so the
+token never reaches a protected handler. `protected_paths` lists the routes that need
+a user. The sidecar calls the app itself, at `/dapr/config`, health checks and other
+`/dapr/*` and actor routes, with no user token, so every other path passes through
+unverified. Leave `protected_paths` out and every path is verified, which refuses the
+sidecar's own calls. Issuer, audience and JWKS URI are left unset, so the
 sidecar's `/v1.0/metadata` endpoint supplies them. No scopes are required of every
 caller — the scope check is demonstrated in the handler instead.
 
-Three things follow from those two lines:
+Three things follow from those lines:
 
 - **Inbound verification** — `OAuthMiddleware` verifies `X-Diagrid-User-Token` on
-  every request and rejects a bad one with `{"error": "<code>"}` before any handler
-  runs.
+  every request to a protected path and rejects a bad one with
+  `{"error": "<code>"}` before any handler runs.
 - **Reading the caller** — `GET /whoami` calls `verified_user(request)`, the typed
   accessor, and returns `subject`, `tenant`, `scopes` and `hasRead`
   (`user.has_scope("read")`).
@@ -215,3 +221,18 @@ USER_TOKEN=<the user's access token> diagrid dev run --id identity-custom \
 The token must come from the identity provider the project federates, not a
 Microsoft Graph token. Leave `USER_TOKEN` unset to start the run with no user: against
 an MCP server that requires a user, the MCP call is then refused.
+
+The second activity calls the app named by `$DOWNSTREAM_APP_ID` (default
+`identity-downstream`), so run that app too: `identity_service.py` started as
+`identity-downstream`, as in [Run it](#run-it) above. To run without it, set
+`SKIP_DOWNSTREAM=1`, and the run makes the MCP call only:
+
+```bash
+SKIP_DOWNSTREAM=1 USER_TOKEN=<the user's access token> \
+  diagrid dev run --id identity-custom -- python3 custom_framework.py
+```
+
+The script prints one line naming the run, its status, and its output or the
+reason it failed: `run <id> COMPLETED: {"mcp": "…"}`, or
+`run <id> FAILED: <error type>: <reason>`, and exits non-zero unless the run
+completed. `diagrid workflow get <id>` shows the run's full history.

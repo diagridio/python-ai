@@ -9,11 +9,20 @@ from starlette.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
-from diagrid.identity import IdentityNotConfiguredError, OAuthConfig, VerifiedUser
+from diagrid.identity import (
+    IdentityNotConfiguredError,
+    OAuthConfig,
+    OAuthErrorCodes,
+    VerifiedUser,
+)
 from diagrid.identity.asgi import OAuthMiddleware, verified_user
-from diagrid.identity.outbound import current_user_token
+from diagrid.identity.outbound import (
+    current_user_token,
+    reset_current_token,
+    set_current_token,
+)
 from diagrid.identity.verifier import TokenVerificationError, VerifierNotReadyError
 
 
@@ -299,6 +308,341 @@ class TestOAuthMiddleware:
         assert diagrid_user_set["value"] is False
 
 
+class TestProtectedPaths:
+    """Only the listed paths need a user; the sidecar's own calls carry none."""
+
+    SIDECAR_PATHS = [
+        "/",
+        "/dapr/config",
+        "/dapr/subscribe",
+        "/healthz",
+        "/actors/dapr.internal.default.app.workflow/id/method/run",
+    ]
+
+    def _app(self, verifier):
+        async def ask(request: Request) -> JSONResponse:
+            user = verified_user(request)
+            return JSONResponse({"subject": user.subject if user else None})
+
+        async def other(request: Request) -> JSONResponse:
+            return JSONResponse(
+                {
+                    "user": verified_user(request) is not None,
+                    "token": current_user_token(),
+                }
+            )
+
+        app = Starlette(
+            routes=[
+                Route("/ask", ask),
+                Route("/{path:path}", other, methods=["GET", "POST", "PUT"]),
+            ]
+        )
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            protected_paths={"/ask"},
+        )
+        return app
+
+    @pytest.mark.parametrize("path", SIDECAR_PATHS)
+    def test_sidecar_paths_pass_without_a_token(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(path)
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    def test_unprotected_path_ignores_a_token(self):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(
+            "/dapr/config", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    def test_protected_path_requires_a_user(self):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        resp = client.get("/ask")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"
+
+    def test_protected_path_verifies_the_user(self):
+        verifier = _mock_verifier({"sub": "alice@example.com"})
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get("/ask", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"subject": "alice@example.com"}
+        verifier.verify.assert_called_once_with("fake.jwt")
+
+    def test_without_protected_paths_every_path_is_verified(self):
+        app = Starlette(routes=[Route("/dapr/config", lambda r: JSONResponse({}))])
+        app.add_middleware(
+            OAuthMiddleware, config=OAuthConfig(), verifier=_mock_verifier()
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/dapr/config")
+
+        assert resp.status_code == 401
+
+    def test_unprotected_path_clears_a_stale_token(self):
+        class _StaleToken(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                handle = set_current_token("stale")
+                try:
+                    return await call_next(request)
+                finally:
+                    reset_current_token(handle)
+
+        app = self._app(_mock_verifier())
+        app.add_middleware(_StaleToken)
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/dapr/config")
+
+        assert resp.json() == {"user": False, "token": None}
+
+    def test_protected_path_rejects_a_bad_token(self):
+        verifier = _mock_verifier()
+        verifier.verify.side_effect = TokenVerificationError(
+            OAuthErrorCodes.INVALID_TOKEN, "bad"
+        )
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get("/ask?x=1", headers={"X-Diagrid-User-Token": "Bearer bad"})
+
+        assert resp.status_code == 401
+
+    def test_root_path_does_not_skip_verification(self):
+        client = TestClient(
+            self._app(_mock_verifier()),
+            root_path="/api",
+            raise_server_exceptions=False,
+        )
+
+        resp = client.get("/api/ask")
+
+        assert resp.status_code == 401
+
+    def test_mount_does_not_skip_verification(self):
+        parent = Starlette(routes=[Mount("/api", app=self._app(_mock_verifier()))])
+        client = TestClient(parent, raise_server_exceptions=False)
+
+        resp = client.get("/api/ask")
+
+        assert resp.status_code == 401
+
+    def test_inner_mount_prefix_is_part_of_the_path(self):
+        async def ask(request: Request) -> JSONResponse:
+            return JSONResponse({"reached": True})
+
+        def app_with(paths):
+            app = Starlette(routes=[Mount("/api", routes=[Route("/ask", ask)])])
+            app.add_middleware(
+                OAuthMiddleware,
+                config=OAuthConfig(),
+                verifier=_mock_verifier(),
+                protected_paths=paths,
+            )
+            return TestClient(app, raise_server_exceptions=False)
+
+        assert app_with({"/api/ask"}).get("/api/ask").status_code == 401
+        # Listing the route without its mount prefix leaves it unverified.
+        assert app_with({"/ask"}).get("/api/ask").status_code == 200
+
+    def test_trailing_slash_route_is_protected(self):
+        async def ask(request: Request) -> JSONResponse:
+            return JSONResponse({"reached": True})
+
+        app = Starlette(routes=[Route("/ask/", ask)])
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=_mock_verifier(),
+            protected_paths={"/ask"},
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/ask/")
+
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize(
+        "paths, error",
+        [
+            ("/ask", TypeError),
+            (set(), ValueError),
+            ({"ask"}, ValueError),
+            ({"/users/{user_id}"}, ValueError),
+            ({"/users/*"}, ValueError),
+        ],
+    )
+    def test_misconfigured_paths_are_refused(self, paths, error):
+        with pytest.raises(error):
+            OAuthMiddleware(MagicMock(), protected_paths=paths)
+
+
+class TestExemptPaths:
+    """Every path is verified except those under an exempt prefix."""
+
+    EXEMPT = {"/dapr", "/actors", "/healthz"}
+
+    def _app(self, verifier):
+        async def user(request: Request) -> JSONResponse:
+            found = verified_user(request)
+            return JSONResponse({"subject": found.subject if found else None})
+
+        async def other(request: Request) -> JSONResponse:
+            return JSONResponse(
+                {
+                    "user": verified_user(request) is not None,
+                    "token": current_user_token(),
+                }
+            )
+
+        app = Starlette(
+            routes=[
+                Route("/users/{user_id}", user),
+                Route("/{path:path}", other, methods=["GET", "POST", "PUT"]),
+            ]
+        )
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            exempt_paths=self.EXEMPT,
+        )
+        return app
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/dapr/config",
+            "/dapr/subscribe",
+            "/healthz",
+            "/actors/dapr.internal.default.app.workflow/id/method/run",
+        ],
+    )
+    def test_exempt_paths_pass_without_a_token(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(path, headers={"X-Diagrid-User-Token": "Bearer fake.jwt"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"user": False, "token": None}
+        verifier.verify.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/users/alice",
+            "/daprx",
+            "/actorsX/id",
+            "/healthz-old",
+            "/Dapr/config",
+            "/new-route",
+            "/",
+        ],
+    )
+    def test_other_paths_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        resp = client.get(path)
+
+        assert resp.status_code == 401
+
+    def test_templated_route_verifies_the_user(self):
+        verifier = _mock_verifier({"sub": "alice@example.com"})
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(
+            "/users/alice", headers={"X-Diagrid-User-Token": "Bearer fake.jwt"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"subject": "alice@example.com"}
+
+    @pytest.mark.parametrize(
+        "paths, error",
+        [
+            ("/dapr", TypeError),
+            (set(), ValueError),
+            ({"dapr"}, ValueError),
+            ({"/"}, ValueError),
+            ({"/users/{user_id}"}, ValueError),
+            ({"/dapr/*"}, ValueError),
+        ],
+    )
+    def test_misconfigured_paths_are_refused(self, paths, error):
+        with pytest.raises(error):
+            OAuthMiddleware(MagicMock(), exempt_paths=paths)
+
+    def test_both_lists_are_refused(self):
+        with pytest.raises(ValueError):
+            OAuthMiddleware(
+                MagicMock(), protected_paths={"/ask"}, exempt_paths={"/dapr"}
+            )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "//users/alice",
+            "/users//alice",
+            # Collapsed, this is /new/dapr, not under /dapr.
+            "/new//dapr",
+        ],
+    )
+    def test_repeated_slashes_still_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        # An absolute URL, or the client reads a leading "//" as a host.
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"
+
+    @pytest.mark.parametrize("path", ["//dapr/config", "/dapr//config", "/healthz/"])
+    def test_repeated_slashes_on_an_exempt_path_pass(self, path):
+        verifier = _mock_verifier()
+        client = TestClient(self._app(verifier), raise_server_exceptions=False)
+
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 200
+        verifier.verify.assert_not_called()
+
+    def test_root_path_does_not_skip_verification(self):
+        client = TestClient(
+            self._app(_mock_verifier()),
+            root_path="/api",
+            raise_server_exceptions=False,
+        )
+
+        assert client.get("/api/users/alice").status_code == 401
+        assert client.get("/api/dapr/config").status_code == 200
+
+    def test_mount_does_not_skip_verification(self):
+        parent = Starlette(routes=[Mount("/api", app=self._app(_mock_verifier()))])
+        client = TestClient(parent, raise_server_exceptions=False)
+
+        assert client.get("/api/users/alice").status_code == 401
+        assert client.get("/api/dapr/config").status_code == 200
+
+
 class TestVerifiedUserAccessor:
     def test_returns_the_verified_caller(self):
         captured = []
@@ -504,3 +848,30 @@ class TestSpecificFailuresSurviveTheBroadCatch:
 
         assert resp.status_code == 503
         assert resp.json() == {"error": "oauth.verifier_unavailable"}
+
+
+class TestProtectedPathsRepeatedSlashes:
+    """A path converter routes ``//ask`` as ``/ask``, so it must be verified too."""
+
+    def _app(self, verifier):
+        async def echo(request: Request) -> JSONResponse:
+            return JSONResponse({"user": verified_user(request) is not None})
+
+        app = Starlette(routes=[Route("/{path:path}", echo)])
+        app.add_middleware(
+            OAuthMiddleware,
+            config=OAuthConfig(),
+            verifier=verifier,
+            protected_paths={"/ask"},
+        )
+        return app
+
+    @pytest.mark.parametrize("path", ["//ask", "/ask//", "///ask"])
+    def test_repeated_slashes_still_require_a_user(self, path):
+        client = TestClient(self._app(_mock_verifier()), raise_server_exceptions=False)
+
+        # An absolute URL, or the client reads a leading "//" as a host.
+        resp = client.get(f"http://testserver{path}")
+
+        assert resp.status_code == 401
+        assert resp.json()["error"] == "oauth.missing_token"

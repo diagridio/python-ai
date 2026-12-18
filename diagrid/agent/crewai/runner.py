@@ -10,6 +10,7 @@ import uuid
 from collections import Counter
 from typing import Any, AsyncIterator, Callable, Optional, TYPE_CHECKING
 
+from diagrid.agent.core.tool_names import UNKNOWN_TOOL_NAME, sanitize_tool_name
 from diagrid.agent.core.types.type import SupportedFrameworks
 from diagrid.agent.core.workflow import BaseWorkflowRunner
 
@@ -157,8 +158,8 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
                 from .mcp_session import resolve_session_mcp_tools
             except ImportError as exc:
                 raise ImportError(
-                    "Agent.mcps needs the identity extra: "
-                    f"pip install 'diagrid[crewai,identity]' ({exc})"
+                    "Agent.mcps needs the crewai extra, which includes identity: "
+                    f"pip install 'diagrid[crewai]' ({exc})"
                 ) from exc
             self._resolve_mcp = resolve_session_mcp_tools
 
@@ -230,16 +231,14 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         return definitions
 
     def _get_tool_name(self, tool: Any) -> str:
-        """Get the name of a tool, sanitized for OpenAI API compatibility.
+        """Get the name of a tool, sanitized for LLM provider compatibility.
 
-        OpenAI requires tool names to match pattern: ^[a-zA-Z0-9_-]+$
         CrewAI's @tool decorator sets `name` to the description string,
         so we prefer the underlying function name when available.
+        CrewAI names an MCP tool after its server URL plus the tool,
+        which can run past the 64-character limit, so the name is capped too.
         """
-        import re
-
-        name = None
-
+        name: Optional[str]
         # Try to get the underlying function name first (for @tool decorated functions)
         if hasattr(tool, "func") and hasattr(tool.func, "__name__"):
             name = tool.func.__name__
@@ -253,18 +252,7 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         else:
             name = str(type(tool).__name__)
 
-        # Sanitize the name to match OpenAI's pattern: ^[a-zA-Z0-9_-]+$
-        if name:
-            # Replace spaces and invalid chars with underscores
-            sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", name)
-            # Remove consecutive underscores
-            sanitized = re.sub(r"_+", "_", sanitized)
-            # Remove leading/trailing underscores
-            sanitized = sanitized.strip("_")
-            if sanitized:
-                return sanitized
-
-        return "unknown_tool"
+        return sanitize_tool_name(name) if name else UNKNOWN_TOOL_NAME
 
     def _create_tool_definition(self, tool: Any) -> ToolDefinition:
         """Create a serializable tool definition from a CrewAI tool."""

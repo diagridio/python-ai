@@ -10,12 +10,12 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx2
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClient
 
 from diagrid.identity import (
     IdentityNotConfiguredError,
@@ -34,6 +34,17 @@ _API_TOKEN_HEADER = "dapr-api-token"
 _HTTP_SCHEME = "http"
 _HTTPS_SCHEME = "https"
 _LOOPBACK_HOSTNAMES = frozenset({"localhost"})
+
+# The algorithms each kind of signing key may verify, keyed on the JWK's
+# (``kty``, ``crv``); ``crv`` is None for a key type without curves.  A key
+# matching no entry verifies nothing, so ``none``, HS*, EdDSA and every other
+# alg stay refused.  Supporting a new key type is one more entry.
+_ALGORITHMS_BY_KEY_TYPE: Dict[Tuple[str, Optional[str]], FrozenSet[str]] = {
+    ("RSA", None): frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512"}),
+    ("EC", "P-256"): frozenset({"ES256"}),
+    ("EC", "P-384"): frozenset({"ES384"}),
+    ("EC", "P-521"): frozenset({"ES512"}),
+}
 
 __all__ = [
     "IdentityNotConfiguredError",
@@ -108,8 +119,11 @@ class JWKSVerifier:
         once always reports the same code: the required claims (``exp``,
         ``iss``, ``sub``) first, then ``exp``, then ``iss``, then ``aud``.
 
-        An ``alg`` outside the RS256 / ES256 allowlist — ``none`` above all —
-        is ``oauth.invalid_token``, not ``oauth.decode_error``, which is
+        The accepted ``alg`` follows from the key the token's ``kid`` names:
+        RS256-512 or PS256-512 for an RSA key, and ES256, ES384 or ES512 for an
+        EC key on P-256, P-384 or P-521.  When the key's JWK carries an
+        ``alg``, the token's must equal it.  Any other ``alg`` — ``none`` above
+        all — is ``oauth.invalid_token``, not ``oauth.decode_error``, which is
         reserved for a token that is genuinely unparseable.
 
         Raises:
@@ -130,8 +144,15 @@ class JWKSVerifier:
                 OAuthErrorCodes.DECODE_ERROR, str(exc)
             ) from exc
 
+        algorithms = _allowed_algorithms(signing_key)
+        if not algorithms:
+            raise TokenVerificationError(
+                OAuthErrorCodes.INVALID_TOKEN,
+                "the signing key's type is not accepted",
+            )
+
         decode_opts: Dict[str, Any] = {
-            "algorithms": ["RS256", "ES256"],
+            "algorithms": sorted(algorithms),
             "leeway": _CLOCK_SKEW_SECONDS,
             "options": {"require": ["exp", "iss", "sub"]},
         }
@@ -168,6 +189,29 @@ class JWKSVerifier:
             raise TokenVerificationError(OAuthErrorCodes.INVALID_TOKEN, str(exc))
 
         return payload
+
+
+def _allowed_algorithms(signing_key: PyJWK) -> FrozenSet[str]:
+    """The algorithms a token verified by *signing_key* may name.
+
+    Read from the key's type and curve, then narrowed to the JWK's own
+    ``alg`` when it publishes one.  Empty means the key verifies nothing.
+    PyJWK has already checked that the key material matches ``kty`` and
+    ``crv``.
+    """
+    # PyJWK exposes ``kty`` but not ``crv`` or ``alg``; the parsed JWK is in a
+    # private attribute.  Read it defensively so a PyJWT change refuses the
+    # token instead of raising AttributeError out of verify().
+    jwk_data: Optional[Dict[str, Any]] = getattr(signing_key, "_jwk_data", None)
+    if not isinstance(jwk_data, dict):
+        return frozenset()
+    kty = signing_key.key_type
+    crv = jwk_data.get("crv")
+    allowed = _ALGORITHMS_BY_KEY_TYPE.get((str(kty), crv), frozenset())
+    jwk_alg = jwk_data.get("alg")
+    if jwk_alg:
+        allowed = allowed & {jwk_alg}
+    return allowed
 
 
 def _coords_from_identity(data: Any) -> Optional[IdentityCoordinates]:
