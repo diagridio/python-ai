@@ -4271,16 +4271,16 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-exporter-zipkin-json"
-version = "1.42.1"
+version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/e8/e530fcc542208cf66a37173ace5315393f9549942f246cd1ada0ff5b4bb2/opentelemetry_exporter_zipkin_json-1.42.1.tar.gz", hash = "sha256:cc66224c6b7719f266af89a8f59dea6fe84e5ae1aeb57a4bbfef6446a11466f1", size = 16374, upload-time = "2026-05-21T16:32:59.246Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/d9/03f98a9b3fe16b9e46ff13489754b4757ef8972ec4df159ce37246b1e383/opentelemetry_exporter_zipkin_json-1.45.2.tar.gz", hash = "sha256:d2f6bd0289ce12881fe90613636bdfc31dace3b323fe38936704ff506a0927fa", size = 16263, upload-time = "2026-10-29T17:29:48.453Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/7c/194182f9f66daae86905446d271fa24ae8c390142ed73b5e9f20efd4368d/opentelemetry_exporter_zipkin_json-1.42.1-py3-none-any.whl", hash = "sha256:d8bc93f3456747117abec5a99cbda94250c8c6b8931fc1c32d4cadef1924e3b1", size = 14610, upload-time = "2026-05-21T16:32:38.355Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/16/2cb6ee777eb2c8a2c99e415f1ea3e339362be084eccb62cb2bd45119f504/opentelemetry_exporter_zipkin_json-1.45.2-py3-none-any.whl", hash = "sha256:abb8dafbc110d8cf192297e3777431b496f998c17b6c2a110d99e70aee2e2469", size = 14493, upload-time = "2026-10-29T17:29:24.348Z" },
 ]
 
 [[package]]
