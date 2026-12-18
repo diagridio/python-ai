@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import os
 import time
@@ -6,9 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import jwt as pyjwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
-from jwt import PyJWKClient
-from jwt.algorithms import RSAAlgorithm
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from jwt import PyJWK, PyJWKClient
+from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
 from diagrid.identity import (
     IdentityNotConfiguredError,
@@ -41,6 +42,11 @@ def _generate_rsa_keypair():
     return private_key
 
 
+def _pyjwk(public_key):
+    """A real PyJWK for an RSA *public_key*, as the JWKS client returns."""
+    return PyJWK(RSAAlgorithm.to_jwk(public_key, as_dict=True))
+
+
 def _sign_token(private_key, payload, headers=None):
     return pyjwt.encode(
         payload,
@@ -62,8 +68,7 @@ class TestJWKSVerifier:
         token = _sign_token(private_key, payload)
 
         public_key = private_key.public_key()
-        mock_jwk = MagicMock()
-        mock_jwk.key = public_key
+        mock_jwk = _pyjwk(public_key)
 
         verifier = JWKSVerifier(
             issuer="https://oidc.example.com", jwks_uri="https://example.com/jwks.json"
@@ -89,8 +94,7 @@ class TestJWKSVerifier:
         token = _sign_token(private_key, payload)
 
         public_key = private_key.public_key()
-        mock_jwk = MagicMock()
-        mock_jwk.key = public_key
+        mock_jwk = _pyjwk(public_key)
 
         verifier = JWKSVerifier(
             issuer="https://oidc.example.com", jwks_uri="https://example.com/jwks.json"
@@ -116,8 +120,7 @@ class TestJWKSVerifier:
         token = _sign_token(private_key, payload)
 
         public_key = private_key.public_key()
-        mock_jwk = MagicMock()
-        mock_jwk.key = public_key
+        mock_jwk = _pyjwk(public_key)
 
         verifier = JWKSVerifier(
             issuer="https://oidc.example.com", jwks_uri="https://example.com/jwks.json"
@@ -143,8 +146,7 @@ class TestJWKSVerifier:
         }
         token = _sign_token(sign_key, payload)
 
-        mock_jwk = MagicMock()
-        mock_jwk.key = wrong_key.public_key()
+        mock_jwk = _pyjwk(wrong_key.public_key())
 
         verifier = JWKSVerifier(
             issuer="https://oidc.example.com", jwks_uri="https://example.com/jwks.json"
@@ -700,8 +702,7 @@ class TestPublicSurface:
 
 def _verify_with_mocked_keys(verifier, token, public_key):
     """Run ``verifier.verify`` with *public_key* standing in for the JWKS."""
-    mock_jwk = MagicMock()
-    mock_jwk.key = public_key
+    mock_jwk = _pyjwk(public_key)
 
     with patch.object(verifier, "_ensure_client") as mock_client:
         mock_pyjwk_client = MagicMock()
@@ -711,7 +712,7 @@ def _verify_with_mocked_keys(verifier, token, public_key):
 
 
 class TestRejectedAlgorithms:
-    """Only RS256 and ES256 are accepted, and a refusal is invalid_token.
+    """Only the signing key's algorithms are accepted; a refusal is invalid_token.
 
     ``oauth.decode_error`` is reserved for a token that is genuinely
     unparseable; an ``alg`` outside the allowlist parses fine and is refused
@@ -930,3 +931,163 @@ class TestUnknownKeyTypes:
             result = verifier.verify(token)
 
         assert result["sub"] == "alice@example.com"
+
+
+def _segment(obj):
+    raw = json.dumps(obj).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+class TestAlgorithmMatchesKey:
+    """The accepted ``alg`` is the one the ``kid``-named key can sign with.
+
+    Only the network fetch is patched: PyJWT's key-set parsing and ``kid``
+    lookup run for real.
+    """
+
+    _ISSUER = "https://oidc.example.com"
+    _RSA = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    _P256 = ec.generate_private_key(ec.SECP256R1())
+    _P384 = ec.generate_private_key(ec.SECP384R1())
+    _P521 = ec.generate_private_key(ec.SECP521R1())
+    _ED25519 = ed25519.Ed25519PrivateKey.generate()
+
+    @classmethod
+    def _jwk(cls, kid, private_key, alg=None):
+        public_key = private_key.public_key()
+        if isinstance(public_key, rsa.RSAPublicKey):
+            jwk = RSAAlgorithm.to_jwk(public_key, as_dict=True)
+        elif isinstance(public_key, ec.EllipticCurvePublicKey):
+            jwk = ECAlgorithm.to_jwk(public_key, as_dict=True)
+        else:
+            jwk = OKPAlgorithm.to_jwk(public_key, as_dict=True)
+        jwk.update({"kid": kid, "use": "sig"})
+        if alg:
+            jwk["alg"] = alg
+        return jwk
+
+    @classmethod
+    def _jwks(cls):
+        return {
+            "keys": [
+                cls._jwk("rsa", cls._RSA),
+                cls._jwk("rsa-rs256", cls._RSA, alg="RS256"),
+                cls._jwk("rsa-ps256", cls._RSA, alg="PS256"),
+                cls._jwk("p256", cls._P256),
+                cls._jwk("p384", cls._P384),
+                cls._jwk("p521", cls._P521),
+                cls._jwk("ed25519", cls._ED25519),
+            ]
+        }
+
+    def _claims(self):
+        return {
+            "sub": "alice@example.com",
+            "iss": self._ISSUER,
+            "exp": int(time.time()) + 3600,
+        }
+
+    def _verify(self, token):
+        verifier = JWKSVerifier(
+            issuer=self._ISSUER, jwks_uri="https://example.com/jwks.json"
+        )
+        with patch.object(PyJWKClient, "fetch_data", return_value=self._jwks()):
+            return verifier.verify(token)
+
+    @pytest.mark.parametrize(
+        ("alg", "key_attr", "kid"),
+        [
+            ("RS256", "_RSA", "rsa"),
+            ("RS384", "_RSA", "rsa"),
+            ("RS512", "_RSA", "rsa"),
+            ("PS256", "_RSA", "rsa"),
+            ("PS384", "_RSA", "rsa"),
+            ("PS512", "_RSA", "rsa"),
+            ("RS256", "_RSA", "rsa-rs256"),
+            ("PS256", "_RSA", "rsa-ps256"),
+            ("ES256", "_P256", "p256"),
+            ("ES384", "_P384", "p384"),
+            ("ES512", "_P521", "p521"),
+        ],
+    )
+    def test_alg_matching_the_key_verifies(self, alg, key_attr, kid):
+        token = pyjwt.encode(
+            self._claims(),
+            getattr(self, key_attr),
+            algorithm=alg,
+            headers={"kid": kid},
+        )
+
+        assert self._verify(token)["sub"] == "alice@example.com"
+
+    @pytest.mark.parametrize(
+        ("name", "alg", "key_attr", "kid"),
+        [
+            ("ES256 token naming an RSA key", "ES256", "_P256", "rsa"),
+            ("ES256 header on a P-384 key", "ES256", "_P256", "p384"),
+            ("ES384 header on a P-256 key", "ES384", "_P384", "p256"),
+            ("RS256 token naming an EC key", "RS256", "_RSA", "p256"),
+            ("PS256 token on a key published as RS256", "PS256", "_RSA", "rsa-rs256"),
+            ("RS256 token on a key published as PS256", "RS256", "_RSA", "rsa-ps256"),
+            ("EdDSA on an Ed25519 key", "EdDSA", "_ED25519", "ed25519"),
+        ],
+    )
+    def test_alg_not_matching_the_key_is_invalid_token(self, name, alg, key_attr, kid):
+        token = pyjwt.encode(
+            self._claims(),
+            getattr(self, key_attr),
+            algorithm=alg,
+            headers={"kid": kid},
+        )
+
+        with pytest.raises(TokenVerificationError) as exc_info:
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN, name
+
+    def test_alg_none_is_invalid_token(self):
+        token = pyjwt.encode(
+            self._claims(), key=None, algorithm="none", headers={"kid": "rsa"}
+        )
+
+        with pytest.raises(TokenVerificationError) as exc_info:
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN
+
+    def test_hs256_is_invalid_token(self):
+        token = pyjwt.encode(
+            self._claims(),
+            "a-secret-the-attacker-picked-long-enough-for-sha256",
+            algorithm="HS256",
+            headers={"kid": "rsa"},
+        )
+
+        with pytest.raises(TokenVerificationError) as exc_info:
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN
+
+    def test_unknown_alg_is_invalid_token(self):
+        header = _segment({"alg": "XY999", "typ": "JWT", "kid": "rsa"})
+        token = f"{header}.{_segment(self._claims())}.c2lnbmF0dXJl"
+
+        with pytest.raises(TokenVerificationError) as exc_info:
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN
+
+    def test_signing_key_without_parsed_jwk_is_invalid_token(self):
+        """A PyJWT that drops ``PyJWK._jwk_data`` refuses the token, not crashes."""
+        token = pyjwt.encode(
+            self._claims(), self._RSA, algorithm="RS256", headers={"kid": "rsa"}
+        )
+        real_get = PyJWKClient.get_signing_key_from_jwt
+
+        def without_jwk_data(client, raw_token):
+            signing_key = real_get(client, raw_token)
+            del signing_key._jwk_data
+            return signing_key
+
+        with (
+            patch.object(PyJWKClient, "get_signing_key_from_jwt", without_jwk_data),
+            pytest.raises(TokenVerificationError) as exc_info,
+        ):
+            self._verify(token)
+        assert exc_info.value.code == OAuthErrorCodes.INVALID_TOKEN

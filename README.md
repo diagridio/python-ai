@@ -465,8 +465,11 @@ never checked against a foreign issuer's keys — and otherwise `issuer` + `/jwk
 If nothing resolves, a token-carrying request is answered 503
 `oauth.not_configured` rather than let through.
 
-Tokens are accepted for RS256 and ES256 only, must carry `exp`, `iss` and `sub`, are
-allowed 120s of clock skew, and the key set is cached for 300s.
+A token's `alg` must fit the key its `kid` names: RS256/384/512 or PS256/384/512 for an
+RSA key, ES256, ES384 or ES512 for an EC key on P-256, P-384 or P-521, and exactly the
+key's own `alg` when its JWK publishes one. Anything else, `none` and HS* included, is
+refused. Tokens must carry `exp`, `iss` and `sub`, are allowed 120s of clock skew, and
+the key set is cached for 300s.
 
 ### Supplying the verifier yourself
 
