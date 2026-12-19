@@ -71,7 +71,8 @@ agent-core = [
     # Releases 1.0.2–1.0.5 also capped `opentelemetry-semantic-conventions<0.61`
     # (directly, and via `mistralai>=2.2.0`), which held the whole OTel stack
     # on the 1.39.x line; 1.1.1 includes dapr/dapr-agents#780
-    # (`mistralai>=2.9.2`), which lifts that cap.
+    # (`mistralai>=2.9.2`), which lifts that cap, so any release at or above
+    # the 1.2.0 floor is free of it.
     "dapr-agents>=1.2.0",
     "dapr[langgraph,strands]>=1.19.1",
     "fastapi>=0.129.0",
