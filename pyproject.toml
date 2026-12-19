@@ -68,6 +68,11 @@ agent-core = [
     # 1.2.0 or later: the first release with DurableAgent(tool_call_headers=...),
     # which diagrid.identity.durable_agent hands the run's session to.  (1.1.0
     # also crashed agent startup when OTEL_EXPORTER_OTLP_HEADERS was unset.)
+    # Releases 1.0.2–1.0.5 also capped `opentelemetry-semantic-conventions<0.61`
+    # (directly, and via `mistralai>=2.2.0`), which held the whole OTel stack
+    # on the 1.39.x line; 1.1.1 includes dapr/dapr-agents#780
+    # (`mistralai>=2.9.2`), which lifts that cap, so any release at or above
+    # the 1.2.0 floor is free of it.
     "dapr-agents>=1.2.0",
     "dapr[langgraph,strands]>=1.19.1",
     "fastapi>=0.129.0",
@@ -84,9 +89,13 @@ langgraph = [
     "diagrid[agent-core]",
 ]
 crewai = [
-    # crewai>=1.10 pins `opentelemetry-api~=1.34.0` (i.e. <1.35), which is
-    # unsatisfiable with dapr-agents>=1.0.1's `>=1.35.0` floor. Capping at
-    # <1.10 until crewai relaxes their pin upstream.
+    # The 1.15.39 floor is the release #435 moved the lock to, and the one CI
+    # tests. It requires `mcp>=1.30.0,<2` and `opentelemetry-sdk>=1.45.1`. The
+    # `mcp==1.28.1` override in [tool.uv] (there for holmesgpt) holds mcp below
+    # that floor, so `uv pip check` reports crewai as incompatible: revisit the
+    # two together. The <1.16 cap keeps a new minor line out until it is
+    # reviewed; minors have changed these pins before (1.10 pinned
+    # `opentelemetry-api~=1.34`).
     "crewai>=1.15.39,<1.16",
     "litellm>=1.0.0,!=1.82.7,!=1.82.8",
     # ``Agent.mcps`` calls each MCP server as the run's user through
@@ -229,18 +238,9 @@ exclude-newer-package = { dapr = "0 days", dapr-agents = "0 days" }
 # in ``azure-mgmt-sql>=4.0.0b21`` (the 4.x line is still in beta on PyPI);
 # without this setting uv refuses to resolve the workspace lock.
 prerelease = "if-necessary-or-explicit"
-# crewai pins `opentelemetry-api~=1.34.0`, but dapr-agents requires
-# `>=1.35.0`. OpenTelemetry 1.x is backwards compatible, so override
-# crewai's tight pin so both resolve against the same line.
-#
-# The OTEL stack is pinned to the 1.39.x / 0.60b1 line so every piece agrees.
-# Left to resolve freely, uv once mixed a 1.39.1 sdk with 1.42.1 api and OTLP
-# exporters, whose gRPC exporter imports a symbol that sdk lacks.
-# google-adk accepts sdk 1.36-1.41.1.
-# The pin was forced by mistralai 2.x, which required semconv 0.60b1.
-# dapr-agents 1.1.1 now pulls mistralai 3.x, which declares semconv>=0.61b0,
-# so this override holds it below its own floor.
-# Revisit moving the stack to the 1.40.x / 0.61b0 line.
+# OpenTelemetry is deliberately not overridden. tests/test_otel_lock.py fails
+# when uv.lock mixes OTel releases (uv once locked a 1.39.1 sdk with 1.42.1
+# api and exporters, and the gRPC exporter failed to import from that sdk).
 override-dependencies = [
     # holmesgpt<=0.34 pins ``litellm==1.83.7`` (vulnerable; fixed in 1.84.0) and
     # holmesgpt>=0.35 pins ``litellm==1.89.0``. Lock the holmesgpt fork onto
@@ -248,12 +248,6 @@ override-dependencies = [
     # dapr-agents 1.1.1 raised its cap to ``<1.104``, so this range could widen.
     # Lock-only: published wheels keep holmesgpt's pin.
     "litellm>=1.84.0,<1.87",
-    "opentelemetry-api==1.39.1",
-    "opentelemetry-sdk==1.39.1",
-    "opentelemetry-semantic-conventions==0.60b1",
-    "opentelemetry-exporter-otlp-proto-common==1.39.1",
-    "opentelemetry-exporter-otlp-proto-grpc==1.39.1",
-    "opentelemetry-exporter-otlp-proto-http==1.39.1",
     # holmesgpt pins fastapi ``^0.121.1`` and uvicorn ``^0.40`` which collide
     # with diagrid[agent-core]'s ``>=0.129.0`` and ``>=0.41.0`` floors. Both
     # deltas are backwards-compatible for the surface holmesgpt uses (only
