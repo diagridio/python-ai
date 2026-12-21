@@ -17,22 +17,12 @@ import time
 import uuid
 from typing import Any, Generator, Optional
 
-from dapr.ext.workflow import TaskFailedError
 from strands import Agent
-from strands.types.tools import ToolUse
 
 from diagrid.agent.core.workflow.naming import build_workflow_name, sanitize_agent_name
-from diagrid.agent.strands.session import (
-    SESSION_PROPAGATION,
-    McpClientFactory,
-    NonRetryableError,
-    require_identity_extra,
-    run_tool,
-    session_error_result,
-)
-from diagrid.agent.strands.tool_result import tool_result_from_event
-from diagrid.agent.strands.tool_specs import find_tool, model_tool_specs
-from diagrid.identity.workflow import workflow_session
+from diagrid.agent.strands.agent_loop import make_execute_tool_activity, run_agent_loop
+from diagrid.agent.strands.session import McpClientFactory, require_identity_extra
+from diagrid.agent.strands.tool_specs import model_tool_specs
 from diagrid.identity.start import workflow_client
 
 logger = logging.getLogger(__name__)
@@ -243,59 +233,9 @@ class DurableAgent:
         # ============================================================
         # Activity: Execute a tool
         # ============================================================
-        def execute_tool_activity(ctx: Any, input_data: dict) -> dict:  # type: ignore[type-arg]
-            """Activity that executes a single tool."""
-            tool_name = input_data.get("tool_name")
-            tool_use_id = input_data.get("tool_use_id")
-            tool_input = input_data.get("tool_input", {})
-
-            print(
-                f"[ACTIVITY:tool:{tool_name}] Executing with input: {tool_input}",
-                flush=True,
-            )
-
-            try:
-                tool = find_tool(agent.tool_registry.registry, tool_name or "")
-                if not tool:
-                    return {
-                        "tool_use_id": tool_use_id,
-                        "status": "error",
-                        "content": [{"text": f"Unknown tool: {tool_name}"}],
-                    }
-
-                tool_use: ToolUse = {
-                    "name": tool_name or "",
-                    "toolUseId": tool_use_id or "",
-                    "input": tool_input,
-                }
-
-                # Execute the tool as the run's user
-                with workflow_session(ctx) as session:
-                    events = asyncio.run(
-                        run_tool(tool, tool_use, session, mcp_client_factory)
-                    )
-                result = events[-1] if events else None
-
-                tool_result = tool_result_from_event(result, tool_use_id)
-
-                print(
-                    f"[ACTIVITY:tool:{tool_name}] Completed: {tool_result.get('status')}",
-                    flush=True,
-                )
-                return tool_result
-
-            except NonRetryableError:
-                raise
-            except Exception as e:
-                print(f"[ACTIVITY:tool:{tool_name}] Error: {e}", flush=True)
-                import traceback
-
-                traceback.print_exc()
-                return {
-                    "toolUseId": tool_use_id,
-                    "status": "error",
-                    "content": [{"text": f"Error: {str(e)}"}],
-                }
+        execute_tool_activity = make_execute_tool_activity(
+            agent, mcp_client_factory, verbose=True, unknown_tool_id_key="tool_use_id"
+        )
 
         # ============================================================
         # Workflow: Orchestrate model + tool calls
@@ -320,82 +260,16 @@ class DurableAgent:
             messages: list[dict[str, Any]] = list(input_data.get("messages", [])) + [
                 {"role": "user", "content": [{"text": task}]}
             ]
-            completed = False
-            final_text = ""
-            all_tool_calls: list[dict[str, Any]] = []
-            max_iterations = 10
 
-            for iteration in range(max_iterations):
-                print(f"[WORKFLOW] Iteration {iteration + 1}", flush=True)
-
-                # Step 1: Call the model (as an activity)
-                model_result = yield ctx.call_activity(
-                    call_model_activity,
-                    input={
-                        "messages": messages,
-                        "system_prompt": system_prompt,
-                    },
-                )
-
-                if model_result.get("error"):
-                    final_text = f"Error: {model_result['error']}"
-                    break
-
-                tool_uses = model_result.get("tool_uses", [])
-                text = model_result.get("text", "")
-                stop_reason = model_result.get("stop_reason")
-                content = model_result.get("content", [])
-
-                # Add assistant message to history
-                messages.append({"role": "assistant", "content": content})
-
-                # If no tool calls, we're done
-                if not tool_uses or stop_reason == "end_turn":
-                    final_text = text
-                    completed = True
-                    print(
-                        f"[WORKFLOW] Model finished: {stop_reason}",
-                        flush=True,
-                    )
-                    break
-
-                # Step 2: Execute each tool (as separate activities)
-                print(
-                    f"[WORKFLOW] Executing {len(tool_uses)} tools",
-                    flush=True,
-                )
-
-                tool_results = []
-                for tool_use in tool_uses:
-                    tool_name = tool_use.get("name")
-                    tool_use_id = tool_use.get("toolUseId")
-                    tool_input = tool_use.get("input", {})
-
-                    all_tool_calls.append(
-                        {
-                            "tool_name": tool_name,
-                            "tool_use_id": tool_use_id,
-                            "input": tool_input,
-                        }
-                    )
-
-                    # Each tool call is a separate activity!
-                    try:
-                        result = yield ctx.call_activity(
-                            execute_tool_activity,
-                            input={
-                                "tool_name": tool_name,
-                                "tool_use_id": tool_use_id,
-                                "tool_input": tool_input,
-                            },
-                            propagation=SESSION_PROPAGATION,
-                        )
-                    except TaskFailedError as e:
-                        result = session_error_result(e, tool_use_id)
-                    tool_results.append({"toolResult": result})
-
-                # Add tool results to messages
-                messages.append({"role": "user", "content": tool_results})
+            final_text, all_tool_calls, completed = yield from run_agent_loop(
+                ctx,
+                messages,
+                system_prompt=system_prompt,
+                max_iterations=10,
+                call_model_activity=call_model_activity,
+                execute_tool_activity=execute_tool_activity,
+                verbose=True,
+            )
 
             print(
                 f"[WORKFLOW] Completed with {len(all_tool_calls)} total tool calls",
