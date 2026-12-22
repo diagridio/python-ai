@@ -74,6 +74,13 @@ agent-core = [
     "uvicorn>=0.41.0",
     "pydantic>=2.12.5,<2.14",
     "langgraph>=1.2.14",
+    # langgraph brings both of these in. These are the first releases on
+    # meteorjson, the patched fork of orjson: every orjson release up to 3.13.0
+    # can write past its buffer when it serializes nested arrays
+    # (CVE-2026-120506), and with LANGSMITH_TRACING on langsmith serializes the
+    # run's input. Drop each once langgraph and langchain-core require it.
+    "langgraph-sdk>=0.4.16",
+    "langsmith>=0.16.11",
 ]
 langgraph = [
     "langgraph>=1.2.14",
