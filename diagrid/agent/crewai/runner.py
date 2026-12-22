@@ -3,6 +3,7 @@
 
 """Runner for executing CrewAI agents as Dapr Workflows."""
 
+import asyncio
 import json
 import logging
 import threading
@@ -426,7 +427,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         json.dumps(workflow_input_dict)  # Validate serialization
 
         logger.info(f"Starting workflow: {workflow_id}")
-        self._workflow_client.schedule_new_workflow(
+        # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+        await asyncio.to_thread(
+            self._workflow_client.schedule_new_workflow,
             workflow=agent_workflow,
             input=workflow_input_dict,
             instance_id=workflow_id,

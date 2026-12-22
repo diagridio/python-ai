@@ -397,7 +397,9 @@ class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
             trace_context=_current_trace_carrier(),
         )
 
-        self._workflow_client.schedule_new_workflow(
+        # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+        await asyncio.to_thread(
+            self._workflow_client.schedule_new_workflow,
             workflow=investigation_workflow,
             input=wf_input.model_dump(),
             instance_id=workflow_id,
@@ -444,7 +446,9 @@ class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
                 seq = ev["seq"]
                 yield {"type": "event", "workflow_id": workflow_id, **ev}
 
-            state = self._workflow_client.get_workflow_state(instance_id=workflow_id)
+            state = await asyncio.to_thread(
+                self._workflow_client.get_workflow_state, instance_id=workflow_id
+            )
             if state is None:
                 yield {
                     "type": "workflow_error",
@@ -616,7 +620,9 @@ class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
                 trace_context=_current_trace_carrier(),
             )
             assert runner._workflow_client is not None
-            runner._workflow_client.schedule_new_workflow(
+            # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+            await asyncio.to_thread(
+                runner._workflow_client.schedule_new_workflow,
                 workflow=investigation_workflow,
                 input=wf_input.model_dump(),
                 instance_id=workflow_id,
@@ -625,7 +631,7 @@ class DaprWorkflowHolmesRunner(BaseWorkflowRunner):
 
         @app.get("/investigations/{workflow_id}")
         async def get_status(workflow_id: str) -> dict:  # type: ignore[type-arg]
-            status = runner.get_workflow_status(workflow_id)
+            status = await asyncio.to_thread(runner.get_workflow_status, workflow_id)
             if status is None:
                 raise HTTPException(status_code=404, detail="Workflow not found")
             return status

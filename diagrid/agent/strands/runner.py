@@ -429,7 +429,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         input_data = {"task": task, "session_id": session_id}
 
         logger.info("Starting workflow: %s", workflow_id)
-        self._workflow_client.schedule_new_workflow(
+        # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+        await asyncio.to_thread(
+            self._workflow_client.schedule_new_workflow,
             workflow=self._workflow_func,
             input=input_data,
             instance_id=workflow_id,

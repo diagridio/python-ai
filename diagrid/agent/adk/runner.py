@@ -1,6 +1,7 @@
 # Copyright (c) 2026-Present Diagrid Inc.
 # SPDX-License-Identifier: BUSL-1.1
 
+import asyncio
 import json
 import logging
 import uuid
@@ -298,7 +299,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
         json.dumps(workflow_input_dict)
 
         logger.info(f"Starting workflow: {workflow_id}")
-        self._workflow_client.schedule_new_workflow(
+        # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+        await asyncio.to_thread(
+            self._workflow_client.schedule_new_workflow,
             workflow=agent_workflow,
             input=workflow_input_dict,
             instance_id=workflow_id,

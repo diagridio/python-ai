@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 from collections.abc import Iterator
 from typing import Any
 from unittest import mock
@@ -211,6 +212,23 @@ def test_run_async_schedules_the_workflow_and_reports_its_output() -> None:
         "workflow_completed",
     ]
     assert events[-1]["final_response"] == "Sunny"
+
+
+def test_the_event_loop_runs_while_a_run_is_scheduled() -> None:
+    """Dapr can ask the app something before it takes the run."""
+    runner = started_runner(
+        state(WorkflowStatus.COMPLETED, {"final_response": "Sunny"}),
+    )
+    answered = threading.Event()
+    runner._workflow_client.schedule_new_workflow.side_effect = lambda **_: (
+        answered.wait(timeout=5) or pytest.fail("the event loop was blocked")
+    )
+
+    async def run() -> list[dict[str, Any]]:
+        asyncio.get_running_loop().call_soon(answered.set)
+        return await collect(runner, "Weather in Tokyo?")
+
+    assert asyncio.run(run())[-1]["final_response"] == "Sunny"
 
 
 def test_run_async_needs_a_started_runner() -> None:
