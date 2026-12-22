@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator, Generator, Mapping
@@ -157,7 +158,9 @@ class DaprWorkflowAgentRunner(BaseWorkflowRunner):
             workflow_id = f"pydantic-ai-{session_id}-{uuid.uuid4().hex[:8]}"
 
         logger.info("Starting workflow: %s", workflow_id)
-        self._workflow_client.schedule_new_workflow(
+        # Off the loop: this is a blocking gRPC call (see _poll_workflow).
+        await asyncio.to_thread(
+            self._workflow_client.schedule_new_workflow,
             workflow=self.workflow_name,
             input={
                 "messages": [{"role": "user", "content": user_message}],
